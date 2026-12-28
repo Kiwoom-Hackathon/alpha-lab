@@ -24,7 +24,7 @@
 | 값 | 생산 → 소비 | 최소 계약 |
 |---|---|---|
 | market | data → expr, backtest | 날짜와 내부 종목코드를 열로 갖는 긴 표 |
-| eligible | backtest → expr | market과 인덱스가 같은 bool Series. 해당 날짜의 유니버스 포함 여부 |
+| eligible | backtest.universe → expr, backtest.engine | market과 인덱스가 같은 bool Series. 해당 날짜의 유니버스 포함 여부 |
 | scores | expr → backtest | `date, code, alpha_score`. market과 같은 키, 점수는 float 또는 NaN |
 | StrategySpec | 직접 입력 또는 translator → 승인·실행 | 아래 11개 항목과 서버가 관리하는 별도 버전 |
 | BacktestResult | backtest → registry | 구간·버전·일별 성과·체결·시작일별 요약. [03](03-backtest.md) 참조 |

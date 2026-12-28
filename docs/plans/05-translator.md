@@ -13,7 +13,7 @@
 | `translator/validation.py` | `validate_reply(raw, intent) -> StrategySpec` | JSON 파싱, 공통 타입·허용값 검증, 02 구문 검사 |
 | `translator/service.py` | `translate(intent, *, generate, clarification=None) -> TranslationResult` | 명확화 질문, 재시도 분기, 모델·프롬프트 버전 전달 |
 
-기존 `.env.example`에 Anthropic 키 항목이 있다. 공급자와 모델 버전은 확정 전까지 주입 가능한 호출 함수로 둔다. SDK를 사용하기로 결정하면 그 구현과 함께 의존성을 선언한다. 외부 키가 없는 환경에서도 직접 입력과 테스트는 작동해야 한다.
+LLM 공급자, 모델 버전과 연동 방식은 미정이다. 모델 호출 함수는 외부에서 주입한다. 연동 방식을 확정한 뒤 필요한 환경 변수 이름만 `.env.example`에 추가한다. SDK를 사용하기로 결정하면 그 구현과 함께 의존성을 선언한다. 외부 키가 없는 환경에서도 직접 입력과 테스트는 작동해야 한다.
 
 ## 2. 입력과 출력
 

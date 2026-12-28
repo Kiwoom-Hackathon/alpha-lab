@@ -11,7 +11,7 @@
 | `backtest/universe.py` | `eligible_mask(market, universe, status_history)` | 입력 행과 정렬된 bool Series, 상태 미확인 보고 |
 | `backtest/portfolio.py` | `select_targets(snapshot, held, target_count, buffer_ratio)` | 유지·교체·신규 code 목록과 사유 |
 | `backtest/execution.py` | `simulate_fill(order, opening, costs, cash)` | 체결 또는 미체결 기록, 현금 증감 |
-| `backtest/engine.py` | `run_backtest(spec, market, scores, config) -> BacktestResult` | 일별 순자산, 거래 기록, 평가 기간과 설정 |
+| `backtest/engine.py` | `run_backtest(spec, market, scores, eligible, config) -> BacktestResult` | 일별 순자산, 거래 기록, 평가 기간과 설정 |
 | `backtest/metrics.py` | `summarize(result, benchmark)`, `compare_runs(runs, controls)` | 시작일별 지표와 [04](04-registry.md)의 판정 입력 |
 
 `BacktestConfig`에 구간, 초기 현금, 목표 수(20종목 고정), 완충 배수, 시작일 오프셋, 비용 설정, 주문 정책과 난수 시드를 담는다. 정책과 설정은 실행 전에 검증하고 버전과 함께 저장한다. 재평가 주기와 유니버스는 승인된 StrategySpec에서만 읽는다.
@@ -28,6 +28,8 @@
 ## 2. 시뮬레이션 순서
 
 ### D1. 날짜별 대상과 점수
+
+- [ ] `eligible_mask`가 반환한 날짜별 유니버스 마스크 `eligible`을 `evaluate_expression`과 `run_backtest`에 동일하게 전달한다. 엔진은 `market`과 인덱스가 일치하는 bool Series인지 검사하고, 같은 마스크로 순위 산정 대상과 동일비중 벤치마크를 구성한다.
 
 - [ ] 해당일의 상장 종목을 기준으로 `all/kospi/kosdaq/large/mid_small` 범위를 만든다. 시총 순위 200위까지 대형주, 201위부터 중소형주다. 공통 조건 적용 순서와 시총 동점 처리는 비교 실험 전 고정한다.
 - [ ] 거래정지·관리종목·우선주·스팩을 제외한다. 최근 60거래일 거래대금 중앙값이 10억 원 **이상**이어야 한다. 주식 종류와 시점별 공시 상태를 함께 확인한다.
