@@ -1,7 +1,11 @@
 import { createRoot } from "react-dom/client";
 import { useState, useEffect, lazy, Suspense } from "react";
 import {
-  Activity,
+  Orbit,
+  Search,
+  FileText,
+  ChartNoAxesCombined,
+  ClipboardCheck,
   ArrowRight,
   BookOpen,
   Check,
@@ -340,6 +344,12 @@ function App() {
     [pairs, setPairs] = useState<Pair>(),
     [pending, toggle] = useState(false),
     [picked, pick] = useState<string[]>([]);
+  const [query, setQuery] = useState("");
+  const visibleDrafts = drafts.filter(({ spec }) =>
+    [spec.intent, spec.expression].some((value) =>
+      value.toLowerCase().includes(query.trim().toLowerCase()),
+    ),
+  );
   const draft = drafts.find((d) => d.id === selected);
   const history = runs.filter((r) => r.draft === selected && !!r.demo === demo);
   const last = history.find((r) => r.period === "IS"),
@@ -526,7 +536,7 @@ function App() {
       <aside>
         <div className="brand">
           <div className="mark">
-            <Activity />
+            <Orbit size={28} />
           </div>
           Alpha Lab
         </div>
@@ -537,6 +547,7 @@ function App() {
             return (
               <button
                 key={p}
+                aria-current={tab === i ? "page" : undefined}
                 className={tab === i ? "sel" : ""}
                 onClick={() => nav(i)}
               >
@@ -547,7 +558,7 @@ function App() {
           })}
         </nav>
         <div className="foot">
-          <span className="dot" />
+          <span className={author ? "dot" : ""} />
           {author || "연결 중"} <small> · 개인 SQLite</small>
         </div>
       </aside>
@@ -571,6 +582,7 @@ function App() {
                 <button
                   key={x}
                   onClick={() => simulate(!i)}
+                  aria-pressed={demo === !i}
                   className={demo === !i ? "on" : ""}
                 >
                   {x}
@@ -600,22 +612,46 @@ function App() {
                 확인하세요.
               </p>
             )}
-            <div className="steps">
-              <span className="step">
-                <b>01</b> 전략 검토
-              </span>
-              <ChevronRight />
-              <span>IS 검증 {last && badge(last.status)}</span>
-              <ChevronRight />
-              <span>
-                Test {test ? badge(test.status) : "미실행"} · {last?.used || 0}
-                /3
-              </span>
-              <span className="grow" />
-              <span>
-                <LockKeyhole size={14} /> OOS 잠금
-              </span>
-            </div>
+            <section className="steps" aria-label="전략 검증 현황">
+              <div>
+                <span>
+                  <FileText />
+                  전략 초안
+                </span>
+                <b>{draft ? badge(draft.status) : drafts.length + "개"}</b>
+              </div>
+              <div>
+                <span>
+                  <ChartNoAxesCombined />
+                  IS 검증
+                </span>
+                <b>
+                  {last ? badge(last.status) : draft ? "미실행" : "선택 전"}
+                </b>
+              </div>
+              <div>
+                <span>
+                  <ClipboardCheck />
+                  Test 제출
+                </span>
+                <b>
+                  {draft ? (
+                    <>
+                      {last?.used || 0} / 3 {test && badge(test.status)}
+                    </>
+                  ) : (
+                    "선택 전"
+                  )}
+                </b>
+              </div>
+              <div>
+                <span>
+                  <LockKeyhole />
+                  OOS 검증
+                </span>
+                <b>잠금</b>
+              </div>
+            </section>
             <article>
               {form ||
                 (!draft ? (
@@ -637,7 +673,22 @@ function App() {
                         직접 입력
                       </button>
                     </div>
-                    {drafts.map((d) => (
+                    {drafts.length > 0 && (
+                      <div className="finder">
+                        <Search size={17} />
+                        <input
+                          type="search"
+                          aria-label="초안 검색"
+                          placeholder="전략 이름 또는 수식 검색"
+                          value={query}
+                          onChange={(e) => setQuery(e.target.value)}
+                        />
+                      </div>
+                    )}
+                    {!!drafts.length && !visibleDrafts.length && (
+                      <p className="empty">검색 결과가 없습니다.</p>
+                    )}
+                    {visibleDrafts.map((d) => (
                       <button
                         className="draft"
                         key={d.id}
@@ -645,6 +696,10 @@ function App() {
                       >
                         <div>
                           <b>{d.spec.intent}</b>
+                          <small>
+                            {labels[d.spec.horizon_type]} ·{" "}
+                            {d.spec.rebalance_days}거래일
+                          </small>
                           <code>{d.spec.expression}</code>
                         </div>
                         {badge(d.status)}
@@ -870,7 +925,7 @@ function App() {
                 <h2>{detail.spec.intent}</h2>
                 {badge(detail.status)}
                 <span className="grow" />
-                <button onClick={() => show(undefined)}>
+                <button aria-label="닫기" onClick={() => show(undefined)}>
                   <X size={18} />
                 </button>
               </div>

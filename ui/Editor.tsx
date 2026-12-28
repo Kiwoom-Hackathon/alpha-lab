@@ -13,7 +13,7 @@ export default function Editor({
   useEffect(() => {
     const editor = monaco.editor.create(el.current!, {
       value,
-      theme: "vs-dark",
+      theme: "vs",
       language: "plaintext",
       automaticLayout: true,
       wordWrap: "on",
@@ -27,5 +27,5 @@ export default function Editor({
     editor.onDidChangeModelContent(() => change(editor.getValue()));
     return () => editor.dispose();
   }, []);
-  return <div ref={el} style={{ height: 110 }} />;
+  return <div ref={el} className="editor" />;
 }

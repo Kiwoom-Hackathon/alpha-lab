@@ -42,7 +42,7 @@ export default function Chart({
   useEffect(() => {
     const chart = init(ref.current!),
       names = Object.keys(pairs || {}),
-      label = { color: "#9cacc5" };
+      label = { color: "#606b79" };
     const other = new Map(compare?.map((x) => [x.date, x.net]));
     const data = rows.map((x) =>
       Number((100 * (draw ? x.drawdown : x.net)).toFixed(3)),
@@ -51,7 +51,7 @@ export default function Chart({
       axisLabel: label,
       axisLine: { show: false },
       axisTick: { show: false },
-      splitLine: { lineStyle: { color: "#243045" } },
+      splitLine: { lineStyle: { color: "#e9ecf1" } },
     };
     chart.setOption(
       pairs
@@ -116,7 +116,7 @@ export default function Chart({
                 type: "line",
                 showSymbol: false,
                 data,
-                color: draw ? "#ff798b" : "#639dff",
+                color: draw ? "#c84436" : "#d14b32",
                 areaStyle: { opacity: 0.09 },
               },
               ...(draw
@@ -126,7 +126,7 @@ export default function Chart({
                       name: compare ? "비교 전략" : "동일비중",
                       type: "line",
                       showSymbol: false,
-                      color: "#68cfc0",
+                      color: "#367ca6",
                       data: rows.map((x) => {
                         const v = compare ? other.get(x.date) : x.benchmark;
                         return v == null ? null : Number((100 * v).toFixed(3));
