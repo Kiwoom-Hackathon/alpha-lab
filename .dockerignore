@@ -9,7 +9,7 @@
 !backtest/*.py
 !registry/
 !registry/*.py
-!registry/policy.json
+!registry/*.json
 !alpha_pool/
 !alpha_pool/schema/
 !alpha_pool/schema/strategy.schema.json

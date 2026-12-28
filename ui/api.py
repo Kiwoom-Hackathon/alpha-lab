@@ -15,7 +15,7 @@ from fastapi import (
 from pydantic import BaseModel, ConfigDict
 
 from registry.gates import CRITERIA
-from registry.research import evaluate, load_policy
+from registry.research import evaluate, load_policy, research_version
 from registry.service import Research
 from data import prep
 from contracts import parse_spec
@@ -159,7 +159,7 @@ def install(app, drafts):
                 if (
                     result["criteria_version"] != CRITERIA
                     or result["policy"] != load_policy()
-                    or result["data_version"] != prep.data_version()
+                    or result["data_version"] != research_version()
                 ):
                     raise ValueError("버전이 변경되어 IS 재실행이 필요합니다")
                 from registry.pool import recheck

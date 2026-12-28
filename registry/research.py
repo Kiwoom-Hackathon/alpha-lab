@@ -1,6 +1,7 @@
 """Local evaluation. Never return Test metrics across the UI boundary."""
 
 import json
+import hashlib
 from dataclasses import asdict, replace
 from pathlib import Path
 
@@ -24,6 +25,17 @@ def load_policy():
     return json.loads(POLICY_PATH.read_text())
 
 
+def research_version():
+    """Fingerprint the status file separately from the mandatory prep cache check."""
+    history = prep.OUT_DIR / "status.parquet"
+    version = prep.data_version()
+    if history.exists():
+        with history.open("rb") as handle:
+            checksum = hashlib.file_digest(handle, "sha256").hexdigest()
+        version = hashlib.sha256((version + checksum).encode()).hexdigest()[:12]
+    return version
+
+
 def read_market(period, demo):
     if demo:
         return sample_market(period)
@@ -36,12 +48,17 @@ def read_market(period, demo):
         raise ValueError("원본 데이터와 전처리 버전을 확인하세요")
     history = prep.OUT_DIR / "status.parquet"
     if history.exists():
+        frame.attrs["data_version"] = research_version()
         status = pd.read_parquet(history, filters=[("date", "<=", pd.Timestamp(end))])
         book = status.set_index(["date", "code"]).reindex(
             pd.MultiIndex.from_frame(frame[["date", "code"]])
         )
         for key in ("is_managed", "halted", "liquidating"):
             frame[key] = book[key].astype("boolean").array
+        # Unconfirmed statuses cannot authorize a trade. Preserve incompleteness below.
+        frame.attrs["incomplete_status"] = bool(
+            frame[["is_managed", "halted", "liquidating"]].isna().any().any()
+        )
     return frame
 
 
@@ -76,7 +93,8 @@ def evaluate(spec, period, demo, pool, *, artifacts=None):
     if any(r.orders.empty or not r.orders.filled_qty.sum() for r in runs):
         warnings.append("체결 자료 부족")
     if not demo and (
-        not {"halted", "liquidating"} <= set(frame)
+        frame.attrs.get("incomplete_status", False)
+        or not {"halted", "liquidating"} <= set(frame)
         or frame[["halted", "liquidating"]].isna().any().any()
     ):
         warnings.append("종목별 거래 상태 파일 미확인")
@@ -99,9 +117,14 @@ def evaluate(spec, period, demo, pool, *, artifacts=None):
     excess = aggregate(runs)
     net = aggregate(runs, "net_ret")
     bench = aggregate(runs, "benchmark_ret").reindex(net.index)
-    annual = (1 + net).groupby(net.index.year).prod() - (1 + bench).groupby(
-        net.index.year
-    ).prod()
+    annual_runs = []
+    for run in runs:
+        daily = run.daily.set_index("date")
+        annual_runs.append(
+            (1 + daily.net_ret).groupby(daily.index.year).prod()
+            - (1 + daily.benchmark_ret).groupby(daily.index.year).prod()
+        )
+    annual = pd.concat(annual_runs, axis=1).mean(axis=1)
     before = (
         pd.concat(
             [

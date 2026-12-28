@@ -129,7 +129,7 @@ def test_candidate_output_contains_no_test_details(
     )
     candidate = service.history()[0]["candidate"]
     monkeypatch.setattr(pool, "BASE", tmp_path)
-    monkeypatch.setattr(pool.prep, "data_version", lambda: "a" * 12)
+    monkeypatch.setattr(pool, "research_version", lambda: "a" * 12)
     snapshot = {"commit": "b" * 40, "items": [], "series": {}}
     result = pool.export_candidate(service, candidate, snapshot)
     public, returns = read_pair(tmp_path / result["path"])
@@ -148,3 +148,19 @@ def test_corrupt_snapshot_cannot_exempt_first_candidate(tmp_path, monkeypatch):
     (tmp_path / "current.json").write_text("{}")
     with pytest.raises(ValueError):
         pool.current(strict=True)
+
+
+def test_approved_session_intersection(tmp_path, monkeypatch):
+    import json
+    from registry import pool
+
+    a = item()
+    s = pd.Series(
+        np.arange(262) * 0.001, index=pd.bdate_range("2019-01-01", "2020-01-01")
+    )
+    path = tmp_path / "calendar.json"
+    monkeypatch.setattr(pool, "CALENDAR", path, raising=False)
+    path.write_text(json.dumps(list(s.index.strftime("%Y-%m-%d"))))
+    validate([(a, s)])
+    with pytest.raises(ValueError):
+        validate([(a, s.drop(s.index[2]))])

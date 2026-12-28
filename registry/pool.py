@@ -16,14 +16,14 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from data import prep
 from contracts import parse_spec
 from expr import normalize_expression
 from .gates import compare_pool, evaluate_is
-from .research import load_policy
+from .research import load_policy, research_version
 
 BASE = Path(__file__).resolve().parents[1]
 CACHE = BASE / "storage/pool"
+CALENDAR = BASE / "registry/is_sessions.json"
 SCHEMA = json.loads((BASE / "alpha_pool/schema/strategy.schema.json").read_text())
 PAIR = {"strategy.json", "excess_returns.parquet"}
 TABLE = pa.schema([("date", pa.date32()), ("excess_return", pa.float64())])
@@ -44,6 +44,9 @@ def duplicate_key(row):
 
 
 def validate(rows):
+    sessions = (
+        pd.to_datetime(json.loads(CALENDAR.read_text())) if CALENDAR.is_file() else None
+    )
     ids = set()
     expressions = set()
     versions = set()
@@ -68,6 +71,9 @@ def validate(rows):
         versions.add(meta["data_version"])
         invalid(len(versions) > 1, "데이터 버전 불일치")
         dates = s.index
+        if sessions is not None:
+            expected = sessions[(sessions >= dates.min()) & (sessions <= dates.max())]
+            invalid(list(expected) != list(dates), "승인된 거래일 목록과 불일치")
         invalid(
             len(s) == 0
             or not dates.is_unique
@@ -257,7 +263,7 @@ def recheck(result, pool, spec):
     invalid(
         result["status"] != "PASS"
         or result["policy"] != load_policy()
-        or result["data_version"] != prep.data_version()
+        or result["data_version"] != research_version()
         or result["criteria_version"] != "1"
         or result["engine_version"] != "1",
         "다시 판정해야 하는 IS 결과입니다",
