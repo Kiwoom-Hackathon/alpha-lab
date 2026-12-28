@@ -69,3 +69,52 @@ def random_controls(market, eligible, run, repeats, seed):
                 raise ValueError("무작위 비교군 수익률 누락")
             wealth *= 1 + basket.mean(axis=1) - (row.gross_ret - row.net_ret)
     return wealth - 1
+
+
+def trade_dependence(orders):
+    """Fraction of realized positive round-trip P&L attributable to the top five exits."""
+    entries = {}
+    gains = []
+    for t in orders.itertuples():
+        if t.filled_qty <= 0:
+            continue
+        amount = t.filled_qty * t.fill_price
+        if t.side == "buy":
+            entries[t.code] = amount + t.fee
+        elif t.code in entries:
+            gains.append(max(0.0, amount - t.fee - t.tax - entries.pop(t.code)))
+    return sum(sorted(gains, reverse=True)[:5]) / sum(gains) if sum(gains) > 0 else None
+
+
+def diagnostics(market, scores, excess):
+    """IS-only forward returns are used here after signals and trades are finalized."""
+
+    def ratio(s):
+        return float(s.mean() / s.std()) if len(s) > 1 and s.std() > 0 else None
+
+    def daily_corr(x, y):
+        valid = x.notna() & y.notna()
+        x = x.where(valid)
+        y = y.where(valid)
+        dx = x.sub(x.mean(axis=1), axis=0)
+        dy = y.sub(y.mean(axis=1), axis=0)
+        denom = ((dx**2).sum(axis=1) * (dy**2).sum(axis=1)) ** 0.5
+        return ((dx * dy).sum(axis=1) / denom.replace(0, np.nan)).dropna()
+
+    ret = (
+        market.pivot(index="date", columns="code", values="ret")
+        .reindex(excess.index)
+        .shift(-1)
+    )
+    score = scores.pivot(index="date", columns="code", values="alpha_score").reindex(
+        excess.index
+    )
+    ic = daily_corr(score, ret)
+    rank = daily_corr(score.rank(axis=1), ret.rank(axis=1))
+    ir = ratio(excess)
+    return dict(
+        ir=ir * 252**0.5 if ir is not None else None,
+        ic=float(ic.mean()) if len(ic) else None,
+        icir=ratio(ic),
+        rank_ic=float(rank.mean()) if len(rank) else None,
+    )

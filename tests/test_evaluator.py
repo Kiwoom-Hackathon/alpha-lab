@@ -44,3 +44,20 @@ def test_math(market, eligible, text, value):
     assert evaluate_expression(text, market, eligible).alpha_score[2] == pytest.approx(
         value
     )
+
+
+def test_sparse_universe_and_size(market, eligible):
+    market["mcap"] = 100.0
+    ref = evaluate_expression("close", market, eligible, neutralize="size")
+    assert ref.alpha_score.tolist() == [0, 1, 0, 1, 0.5]
+    older = evaluate_expression(
+        "close", market.iloc[:-1], eligible.iloc[:-1], neutralize="size"
+    )
+    assert older.equals(ref.iloc[:-1])
+    sparse = market.drop(index=2)
+    assert (
+        evaluate_expression(
+            "delay(close,1)", sparse, eligible.drop(index=2)
+        ).alpha_score[3]
+        == 200
+    )

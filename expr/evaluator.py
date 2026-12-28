@@ -157,3 +157,20 @@ def evaluate_expression(text, market, eligible, *, neutralize="none"):
             .where(score.notna() & pct.notna())
         )
     return market[["date", "code"]].assign(alpha_score=score)
+
+
+def adjacent_windows(text):
+    """Change only the first lookback, retaining valid operator bounds."""
+    tree = parse_expression(text)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        name = node.func.id
+        if name.startswith("ts_") or name in ("delta", "delay"):
+            minimum = 2 if name.startswith("ts_") else 1
+            n = node.args[-1].value
+            for trial in (n - 1, n + 1):
+                if minimum <= trial <= 252:
+                    node.args[-1] = ast.Constant(trial)
+                    yield ast.unparse(tree)
+            return

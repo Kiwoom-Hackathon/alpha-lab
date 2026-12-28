@@ -8,12 +8,13 @@ import numpy as np
 import pandas as pd
 
 from backtest.engine import ENGINE, PERIODS, eligible_mask, run_backtest
-from backtest.metrics import aggregate, random_controls
+from backtest.metrics import aggregate, random_controls, diagnostics
 from backtest.sample import sample_market
 from contracts import BacktestConfig
 from data.market import load_market
 from data import prep
 from expr import evaluate_expression
+from expr.evaluator import adjacent_windows
 from .gates import CRITERIA, nw_t, compare_pool, evaluate_is, evaluate_test
 
 POLICY_PATH = Path(__file__).with_name("policy.json")
@@ -44,7 +45,7 @@ def read_market(period, demo):
     return frame
 
 
-def evaluate(spec, period, demo, pool):
+def evaluate(spec, period, demo, pool, *, artifacts=None):
     settings = load_policy()
     offsets = tuple(x for x in settings["offsets"] if x < spec.rebalance_days)
     cfg = BacktestConfig(
@@ -62,6 +63,15 @@ def evaluate(spec, period, demo, pool):
         )
         for i in offsets
     ]
+    if artifacts:
+        artifacts.mkdir(parents=True, exist_ok=False)
+        for run in runs + stress:
+            for name in ("orders", "positions", "daily"):
+                getattr(run, name).to_parquet(
+                    artifacts
+                    / f"{run.config.cost_version}-{run.start_offset}-{name}.parquet",
+                    index=False,
+                )
     warnings = sorted({msg for run in runs + stress for msg in run.warnings})
     if any(r.orders.empty or not r.orders.filled_qty.sum() for r in runs):
         warnings.append("체결 자료 부족")
@@ -111,7 +121,27 @@ def evaluate(spec, period, demo, pool):
         ],
         axis=0,
     )
+    summary.update(diagnostics(frame, scores, excess))
+    sensitivity = {}
+    for expression in adjacent_windows(spec.expression):
+        alternate = evaluate_expression(
+            expression, frame, flags, neutralize=spec.neutralize
+        )
+        try:
+            sensitivity[expression] = float(
+                np.mean(
+                    [
+                        run_backtest(
+                            spec, frame, alternate, flags, cfg, offset=i
+                        ).summary["net_excess"]
+                        for i in offsets
+                    ]
+                )
+            )
+        except ValueError:
+            sensitivity[expression] = None
     summary.update(
+        sensitivity=sensitivity,
         years=len(annual),
         positive_years=int((annual > 0).sum()),
         nw_t_before_cost=nw_t(before, settings["lags"]),

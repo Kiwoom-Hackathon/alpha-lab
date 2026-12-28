@@ -49,3 +49,30 @@ def test_duplicate_idea_and_approval(tmp_path, strategy_payload):
     assert len({d["idea_id"] for d in service.drafts_list()}) == 1
     with pytest.raises(ValueError):
         service.approve(b["draft_id"], 2)
+
+
+def test_concurrent_final_slot(tmp_path, strategy_payload):
+    from concurrent.futures import ThreadPoolExecutor
+
+    drafts = DraftStore(tmp_path / "a.db", "user")
+    drafts.initialize()
+    service = Research(drafts)
+    service.initialize()
+    key = drafts.save("q", strategy_payload, None)["draft_id"]
+    service.approve(key, 1)
+    service.finish(service.reserve(key, "IS", "is", False), {"status": "PASS"})
+    for i in range(2):
+        service.finish(service.reserve(key, "Test", str(i), False), {"status": "FAIL"})
+
+    def submit(request):
+        try:
+            return service.reserve(key, "Test", request, False)
+        except ValueError:
+            return None
+
+    with ThreadPoolExecutor(2) as executor:
+        ids = list(executor.map(submit, ["third", "fourth"]))
+    assert sum(bool(x) for x in ids) == 1
+    service.initialize()
+    assert service.history()[0]["status"] == "INTERRUPTED"
+    assert not submit("after-restart")

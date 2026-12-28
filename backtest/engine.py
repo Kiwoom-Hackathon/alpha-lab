@@ -6,7 +6,7 @@ import pandas as pd
 
 from contracts import BacktestResult
 from data.market import validate_market, validate_eligible, validate_scores
-from .metrics import summarize
+from .metrics import summarize, trade_dependence
 
 PERIODS = {"IS": ("2015-01-01", "2021-12-31"), "Test": ("2022-01-01", "2024-12-31")}
 COSTS = {"mock": (0.0035, 0.0005), "live": (0.00015, 0.0005), "stress": (0.0035, 0.005)}
@@ -88,8 +88,7 @@ def run_backtest(spec, market, scores, eligible, config, *, offset=None):
     m["bench"] = m.ret.where(m.groupby("code").allowed.shift().eq(True))
     m = m[m.date.between(start, end)]
     first = m.loc[m.score.notna(), "date"].min()
-    dates = m.date.unique()
-    if pd.isna(first) or first not in dates:
+    if pd.isna(first):
         raise ValueError("평가 구간에 유효한 점수가 없습니다")
     days = m[m.date >= first].groupby("date", sort=True)
     cash = prior = float(config.initial_cash)
@@ -130,10 +129,14 @@ def run_backtest(spec, market, scores, eligible, config, *, offset=None):
                     row is None
                     or not row.open_tradable
                     or not row.raw_open > 0
+                    or pd.isna(row.get("halted", False))
                     or row.get("halted", False)
                 ):
                     reason = "시가 없음 또는 거래정지"
-                elif side == "buy" and row.get("liquidating", False):
+                elif side == "buy" and (
+                    pd.isna(row.get("liquidating", False))
+                    or row.get("liquidating", False)
+                ):
                     reason = "정리매매"
                 elif not row.base_price > 0:
                     reason = "기준가 누락"
@@ -232,6 +235,7 @@ def run_backtest(spec, market, scores, eligible, config, *, offset=None):
     stats.update(
         net_excess=stats["net_return"] - ((1 + d.benchmark_ret).prod() - 1),
         turnover=d.turnover.mean(),
+        top5_gain_share=trade_dependence(o),
         mdd_gap=abs(stats["mdd"]) - abs(summarize(d.benchmark_ret)["mdd"]),
     )
     return BacktestResult(

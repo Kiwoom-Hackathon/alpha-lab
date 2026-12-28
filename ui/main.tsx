@@ -297,8 +297,24 @@ function Details({ run, other }: { run: Run; other?: Run }) {
         ))}
         <p>
           연환산 {pct(m.annualized)} · 회전율 {pct(m.turnover)} · 9일 중앙값{" "}
-          {pct(m.nine_day_median)}
+          {pct(m.nine_day_median)} · 9일 양수 비율 {pct(m.nine_day_positive)} ·
+          9일 하위 5% {pct(m.nine_day_p05)}
         </p>
+        <h3>참고 지표</h3>
+        <p>
+          IR {m.ir?.toFixed(3) ?? "—"} · IC {m.ic?.toFixed(3) ?? "—"} · ICIR{" "}
+          {m.icir?.toFixed(3) ?? "—"} · Rank IC {m.rank_ic?.toFixed(3) ?? "—"}
+        </p>
+        <p>수익 거래 중 상위 5개 기여율 {pct(m.top5_gain_share)}</p>
+        {Object.entries(m.sensitivity || {}).length > 0 && (
+          <h3>첫 번째 창 길이 변경 시 초과수익</h3>
+        )}
+        {Object.entries(m.sensitivity || {}).map(([expression, value]) => (
+          <div className="line" key={expression}>
+            <code>{expression}</code>
+            {pct(value as number)}
+          </div>
+        ))}
       </details>
     </>
   );
@@ -322,7 +338,8 @@ function App() {
     [detail, show] = useState<Run>(),
     [pool, setPool] = useState<Pool>({ items: [], commit: null }),
     [pairs, setPairs] = useState<Pair>(),
-    [pending, toggle] = useState(false);
+    [pending, toggle] = useState(false),
+    [picked, pick] = useState<string[]>([]);
   const draft = drafts.find((d) => d.id === selected);
   const history = runs.filter((r) => r.draft === selected && !!r.demo === demo);
   const last = history.find((r) => r.period === "IS"),
@@ -350,6 +367,7 @@ function App() {
   async function sync() {
     setPool(await api("pool"));
     setPairs(undefined);
+    pick([]);
   }
   useEffect(() => {
     action(async () => {
@@ -486,7 +504,24 @@ function App() {
     notify("");
     if (i === 2) action(sync);
   };
-  const poolRuns = runs.filter((r) => r.candidate);
+  const poolRuns = runs.filter(
+    (r) =>
+      r.candidate && !pool.items.some((x) => x.strategy_id === r.candidate),
+  );
+  const matrix: Pair = pairs
+    ? Object.fromEntries(
+        picked
+          .filter((id) => pairs[id])
+          .map((id) => [
+            id,
+            Object.fromEntries(
+              picked
+                .filter((other) => pairs[id][other])
+                .map((other) => [other, pairs[id][other]]),
+            ),
+          ]),
+      )
+    : {};
   return (
     <div className="layout">
       <aside>
@@ -889,6 +924,18 @@ function App() {
                       {r.spec.universe} · {r.spec.neutralize} ·{" "}
                       {r.spec.rebalance_days}일 · {r.used}회
                     </p>
+                    <p>
+                      전략 ID {r.candidate} · IS 초과수익{" "}
+                      {pct(
+                        runs.find((i) => i.id === r.source)?.result.metrics
+                          ?.net_excess,
+                      )}{" "}
+                      · 기준 v
+                      {
+                        runs.find((i) => i.id === r.source)?.result
+                          .criteria_version
+                      }
+                    </p>
                     <button
                       onClick={() =>
                         action(async () => {
@@ -914,8 +961,20 @@ function App() {
                   pool.items.map((x) => (
                     <details key={x.strategy_id}>
                       <summary>
-                        {x.strategy_id.slice(0, 8)}　{x.author}　{x.universe}　
-                        {pct(x.is_metrics.net_excess)}
+                        <input
+                          type="checkbox"
+                          aria-label="상관 비교에 추가"
+                          checked={picked.includes(x.strategy_id)}
+                          onChange={(e) =>
+                            pick(
+                              e.target.checked
+                                ? [...picked, x.strategy_id]
+                                : picked.filter((id) => id !== x.strategy_id),
+                            )
+                          }
+                        />
+                        　{x.strategy_id.slice(0, 8)}　{x.author}　{x.universe}
+                        　{pct(x.is_metrics.net_excess)}
                       </summary>
                       <pre>{x.expression}</pre>
                       <p>{x.explanation}</p>
@@ -941,10 +1000,13 @@ function App() {
                         개
                       </p>
                     ))}
-                    {pairs && (
+                    {picked.length < 2 && (
+                      <p>비교할 전략을 두 개 이상 선택하세요.</p>
+                    )}
+                    {picked.length >= 2 && pairs && (
                       <>
-                        <Chart pairs={pairs} />
-                        {Object.entries(pairs).flatMap(([k, v]) =>
+                        <Chart pairs={matrix} />
+                        {Object.entries(matrix).flatMap(([k, v]) =>
                           Object.entries(v)
                             .filter(([j]) => j > k)
                             .map(([j, x]) => (

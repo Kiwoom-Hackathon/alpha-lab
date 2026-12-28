@@ -69,3 +69,16 @@ def test_split_and_market_filters(strategy_payload):
     assert eligible_mask(m, "all").iloc[-1]
     m["value"] -= 1
     assert not eligible_mask(m, "all").any()
+
+
+def test_overlapping_series():
+    from types import SimpleNamespace
+
+    def result(values):
+        return SimpleNamespace(
+            daily=pd.DataFrame({"date": range(len(values)), "excess_ret": values})
+        )
+
+    assert aggregate(
+        [result([0.01, None, 0.02]), result([0, None, None])]
+    ).to_dict() == {0: 0.005, 2: 0.02}

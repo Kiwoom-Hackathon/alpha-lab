@@ -298,7 +298,7 @@ def export_candidate(service, key, pool):
             for k in ("engine_version", "criteria_version", "data_version")
         },
     )
-    path = write_pair(BASE / "storage/exports", meta, series)
+    path = write_pair(BASE / "storage/exports" / pool["commit"], meta, series)
     return {"path": str(path.relative_to(BASE))}
 
 

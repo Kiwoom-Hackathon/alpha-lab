@@ -115,7 +115,13 @@ def install(app, drafts):
     def execute(key, spec, period, demo, pool):
         with worker:
             try:
-                result = evaluate(spec, period, demo, pool)
+                result = evaluate(
+                    spec,
+                    period,
+                    demo,
+                    pool,
+                    artifacts=drafts.path.parent / "runs" / key,
+                )
                 research.finish(key, result)
             except Exception as exc:
                 message = (

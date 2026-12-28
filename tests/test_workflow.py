@@ -5,7 +5,7 @@ from translator.server import create_app
 def test_http_flow(tmp_path, strategy_payload, monkeypatch):
     from ui import api
 
-    def fake(spec, period, demo, pool):
+    def fake(spec, period, demo, pool, **kwargs):
         return {
             "status": "PASS",
             "metrics": {"peer_corr": None},
