@@ -1,0 +1,12 @@
+**
+!requirements.txt
+!contracts.py
+!data/
+!data/*.py
+!expr/
+!expr/*.py
+!translator/
+!translator/*.py
+data/raw/
+data/processed/
+**/__pycache__/
