@@ -4,6 +4,7 @@ from translator.server import create_app
 
 def test_http_flow(tmp_path, strategy_payload, monkeypatch):
     from ui import api
+    monkeypatch.setenv("ALPHA_UI_PORT","15173")
 
     def fake(spec, period, demo, pool, **kwargs):
         return {
@@ -21,6 +22,9 @@ def test_http_flow(tmp_path, strategy_payload, monkeypatch):
         create_app(tmp_path / "a.db", auto_prepare=False), base_url="http://127.0.0.1:8000"
     ) as c:
         assert c.post("/api/drafts", json={}).status_code == 403
+        for origin in ("http://localhost:15174", "http://example.org:15173"):
+            assert c.get("/api/session", headers={"Origin":origin}).status_code == 403
+        c.headers["Origin"]="http://127.0.0.1:15173"
         token = c.get("/api/session").json()["token"]
         c.headers["X-Alpha-Session"] = token
         d = c.post(

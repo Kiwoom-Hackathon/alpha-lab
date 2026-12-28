@@ -1,5 +1,6 @@
 """Local dashboard only. MCP tools have no access to these operations."""
 
+import os
 import asyncio
 import json
 from contextlib import asynccontextmanager, suppress
@@ -76,7 +77,7 @@ def install(app, drafts):
             not in [
                 f"http://{h}:{port}"
                 for h in ("localhost", "127.0.0.1")
-                for port in (5173, 5174, 8000)
+                for port in (int(os.getenv("ALPHA_UI_PORT") or 5173), 5174, 8000)
             ]
         ):
             raise HTTPException(403)

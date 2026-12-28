@@ -19,7 +19,11 @@ uvicorn.run(app,host="127.0.0.1",port=int(sys.argv[2]),log_level="error")
 `;
 const port = 19500 + Math.floor(Math.random() * 500);
 const url = "http://127.0.0.1:" + port;
-const server = spawn(".venv/bin/python", ["-c", serve, dir, String(port)], {
+const python =
+  process.platform === "win32"
+    ? join(".venv", "Scripts", "python.exe")
+    : join(".venv", "bin", "python");
+const server = spawn(python, ["-c", serve, dir, String(port)], {
   stdio: "inherit",
 });
 let browser;
@@ -46,7 +50,11 @@ try {
   await page.getByText("KRX 일별 시세").waitFor();
   assert.equal(await page.locator("input").count(), 0);
   await page.setViewportSize({ width: 390, height: 844 });
-  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
   await page.setViewportSize({ width: 1330, height: 850 });
   await click("시뮬레이션");
   await click("예제 열기");
@@ -54,7 +62,7 @@ try {
   await click("조건 확인 및 승인");
   await click("IS 실행");
   await page.getByText("IS 결과", { exact: true }).waitFor({ timeout: 90000 });
-  await page.getByText("2015-01-01 – 2021-12-31").waitFor({timeout:15000})
+  await page.getByText("2015-01-01 – 2021-12-31").waitFor({ timeout: 15000 });
   await click("Test 제출 0/3");
   await page
     .getByText("Test 제출 1/3", { exact: true })
@@ -84,6 +92,10 @@ try {
   console.log("Browser smoke passed", tmpdir());
 } finally {
   await browser?.close();
-  server.kill();
+  if (server.exitCode === null && server.signalCode === null) {
+    const closed = new Promise((resolve) => server.once("close", resolve));
+    server.kill();
+    await closed;
+  }
   await rm(dir, { recursive: true, force: true });
 }
