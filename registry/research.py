@@ -1,0 +1,145 @@
+"""Local evaluation. Never return Test metrics across the UI boundary."""
+
+import json
+from dataclasses import asdict, replace
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from backtest.engine import ENGINE, PERIODS, eligible_mask, run_backtest
+from backtest.metrics import aggregate, random_controls
+from backtest.sample import sample_market
+from contracts import BacktestConfig
+from data.market import load_market
+from data import prep
+from expr import evaluate_expression
+from .gates import CRITERIA, nw_t, compare_pool, evaluate_is, evaluate_test
+
+POLICY_PATH = Path(__file__).with_name("policy.json")
+
+
+def load_policy():
+    return json.loads(POLICY_PATH.read_text())
+
+
+def read_market(period, demo):
+    if demo:
+        return sample_market(period)
+    start, end = PERIODS[period]
+    frame = load_market("2014-01-01", end)
+    if (
+        not frame.attrs.get("data_version")
+        or frame.attrs["data_version"] != prep.data_version()
+    ):
+        raise ValueError("원본 데이터와 전처리 버전을 확인하세요")
+    history = prep.OUT_DIR / "status.parquet"
+    if history.exists():
+        status = pd.read_parquet(history, filters=[("date", "<=", pd.Timestamp(end))])
+        book = status.set_index(["date", "code"]).reindex(
+            pd.MultiIndex.from_frame(frame[["date", "code"]])
+        )
+        for key in ("is_managed", "halted", "liquidating"):
+            frame[key] = book[key].astype("boolean").array
+    return frame
+
+
+def evaluate(spec, period, demo, pool):
+    settings = load_policy()
+    offsets = tuple(x for x in settings["offsets"] if x < spec.rebalance_days)
+    cfg = BacktestConfig(
+        period, settings["initial_cash"], 1.5, offsets, "mock", "hold", settings["seed"]
+    )
+    frame = read_market(period, demo)
+    flags = eligible_mask(frame, spec.universe)
+    scores = evaluate_expression(
+        spec.expression, frame, flags, neutralize=spec.neutralize
+    )
+    runs = [run_backtest(spec, frame, scores, flags, cfg, offset=i) for i in offsets]
+    stress = [
+        run_backtest(
+            spec, frame, scores, flags, replace(cfg, cost_version="stress"), offset=i
+        )
+        for i in offsets
+    ]
+    warnings = sorted({msg for run in runs + stress for msg in run.warnings})
+    if any(r.orders.empty or not r.orders.filled_qty.sum() for r in runs):
+        warnings.append("체결 자료 부족")
+    if not demo and (
+        not {"halted", "liquidating"} <= set(frame)
+        or frame[["halted", "liquidating"]].isna().any().any()
+    ):
+        warnings.append("종목별 거래 상태 파일 미확인")
+    summary = pd.DataFrame([r.summary for r in runs]).mean(numeric_only=True).to_dict()
+    summary.update(
+        stress_excess=float(np.mean([r.summary["net_excess"] for r in stress])),
+        warnings=warnings,
+    )
+    result = dict(
+        config=asdict(cfg),
+        policy=settings,
+        data_version=frame.attrs["data_version"],
+        criteria_version=CRITERIA,
+        engine_version=ENGINE,
+        metrics=summary,
+        offsets=[r.summary for r in runs],
+    )
+    if period == "Test":
+        return {**result, **evaluate_test(summary)}
+    excess = aggregate(runs)
+    net = aggregate(runs, "net_ret")
+    bench = aggregate(runs, "benchmark_ret").reindex(net.index)
+    annual = (1 + net).groupby(net.index.year).prod() - (1 + bench).groupby(
+        net.index.year
+    ).prod()
+    before = (
+        pd.concat(
+            [
+                r.daily.set_index("date").gross_ret
+                - r.daily.set_index("date").benchmark_ret
+                for r in runs
+            ],
+            axis=1,
+        )
+        .mean(axis=1)
+        .dropna()
+    )
+    controls = np.mean(
+        [
+            random_controls(frame, flags, r, settings["repeats"], cfg.seed + i)
+            for i, r in enumerate(runs)
+        ],
+        axis=0,
+    )
+    summary.update(
+        years=len(annual),
+        positive_years=int((annual > 0).sum()),
+        nw_t_before_cost=nw_t(before, settings["lags"]),
+        random_percentile=float((controls < summary["net_return"]).mean()),
+        **compare_pool(excess, pool["series"]),
+    )
+    if not demo and any(
+        item["data_version"] != result["data_version"] for item in pool["items"]
+    ):
+        warnings.append("공용 풀 데이터 버전 불일치")
+    nav = (1 + net).cumprod()
+    values = pd.DataFrame(
+        dict(
+            net=nav - 1,
+            benchmark=(1 + bench).cumprod() - 1,
+            drawdown=nav / nav.cummax().clip(lower=1) - 1,
+            excess=excess,
+        )
+    )
+    values.index = values.index.strftime("%Y-%m-%d")
+    values.index.name = "date"
+    return {
+        **result,
+        **evaluate_is(summary),
+        "chart": json.loads(
+            values.reset_index().to_json(orient="records", double_precision=15)
+        ),
+        "excess": dict(zip(excess.index.strftime("%Y-%m-%d"), excess.tolist())),
+        "annual": {str(y): v for y, v in annual.items()},
+        "pool_commit": pool["commit"],
+    }
