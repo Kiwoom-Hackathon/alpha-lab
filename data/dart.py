@@ -11,6 +11,7 @@ import argparse
 import io
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date
 from xml.etree import ElementTree
 
 from data import common, krx
@@ -53,14 +54,30 @@ def corp_codes() -> dict[str, str]:
     return codes
 
 
+def _select_accounts(corps, rows, dropped_corps=()):
+    """API 응답과 캐시에 같은 기업 및 접수일 제한을 적용한다."""
+    requested = set(corps)
+    dropped = requested.intersection(dropped_corps)
+    kept = []
+    for row in rows:
+        if row["corp_code"] not in requested:
+            continue
+        if common.parse_day(row["rcept_no"][:8]) <= common.LAST_ALLOWED:
+            kept.append(row)
+        else:
+            dropped.add(row["corp_code"])
+    return {"corps": corps, "rows": kept, "dropped_corps": sorted(dropped)}
+
+
 def fetch_accounts(corps, year: int, report: str, workers: int = 4) -> dict:
     """여러 기업의 주요계정. {"corps", "rows", "dropped_corps"}"""
+    common.check_allowed(date(year, 1, 1))
     corps = sorted(set(corps))
     path = common.RAW_DIR / "dart" / "accounts" / f"{year}_{report}.json.gz"
     if path.exists():
         cached = common.load_json(path)
         if set(corps) <= set(cached["corps"]):
-            return cached
+            return _select_accounts(corps, cached["rows"], cached["dropped_corps"])
 
     def one(batch):
         return call_list(
@@ -71,16 +88,9 @@ def fetch_accounts(corps, year: int, report: str, workers: int = 4) -> dict:
         )
 
     batches = [corps[i : i + BATCH] for i in range(0, len(corps), BATCH)]
-    kept, dropped = [], set()
     with ThreadPoolExecutor(workers) as pool:
-        for rows in pool.map(one, batches):
-            for row in rows:
-                # 접수번호 앞 8자리가 접수일이다.
-                if common.parse_day(row["rcept_no"][:8]) <= common.LAST_ALLOWED:
-                    kept.append(row)
-                else:
-                    dropped.add(row["corp_code"])
-    result = {"corps": corps, "rows": kept, "dropped_corps": sorted(dropped)}
+        rows = (row for batch in pool.map(one, batches) for row in batch)
+        result = _select_accounts(corps, rows)
     common.save_json(path, result)
     return result
 
@@ -102,6 +112,8 @@ def target_corps() -> list[str]:
 
 
 def collect(first: int, last: int) -> None:
+    common.check_allowed(date(first, 1, 1))
+    common.check_allowed(date(last, 1, 1))
     corps = target_corps()
     print("대상 기업", len(corps), flush=True)
     for year in range(first, last + 1):

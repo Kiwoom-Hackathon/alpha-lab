@@ -12,6 +12,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from itertools import groupby
 
 import pandas as pd
 
@@ -52,27 +53,27 @@ def weekdays(start, end):
         day += timedelta(days=1)
 
 
-def month_starts(days):
-    """달마다 첫 평일만 남긴다."""
-    seen = set()
-    for day in days:
-        if (day.year, day.month) not in seen:
-            seen.add((day.year, day.month))
-            yield day
-
-
 def collect(start, end, kinds=tuple(ENDPOINTS), workers: int = 4, monthly=False) -> None:
-    """날짜별로 동시에 받는다. 서버 부담을 줄이려고 동시 요청 수를 작게 둔다."""
-    days = list(weekdays(start, end))
+    """월별 수집은 요청 범위 안에서 종류별로 첫 데이터가 있는 날까지 조회한다."""
+    days = weekdays(start, end)
     if monthly:
-        days = list(month_starts(days))
+        groups = [list(group) for _, group in groupby(days, lambda d: (d.year, d.month))]
+    else:
+        groups = [[day] for day in days]
 
-    def one(day):
-        return {kind: len(fetch_day(kind, day)) for kind in kinds}
-
-    with ThreadPoolExecutor(workers) as pool:
-        for day, counts in zip(days, pool.map(one, days)):
+    def one(group):
+        pending = list(kinds)
+        for day in group:
+            counts = {kind: len(fetch_day(kind, day)) for kind in pending}
             print(day, counts, flush=True)
+            pending = [kind for kind, count in counts.items() if not count]
+            if not pending:
+                break
+
+    # 인증 오류 등이 발생하면 다음 묶음은 요청하지 않는다.
+    with ThreadPoolExecutor(workers) as pool:
+        for i in range(0, len(groups), workers):
+            list(pool.map(one, groups[i : i + workers]))
 
 
 def load(kind: str, start, end) -> pd.DataFrame:
@@ -92,7 +93,7 @@ def load_info() -> pd.DataFrame:
     frames = []
     for kind in ("kospi_info", "kosdaq_info"):
         for path in sorted((common.RAW_DIR / "krx" / kind).glob("*.json.gz")):
-            day = pd.Timestamp(path.name[:8])
+            day = pd.Timestamp(common.check_allowed(path.name[:8]))
             frames.append(pd.DataFrame(common.load_json(path)).assign(date=day))
     if not frames:
         raise FileNotFoundError("KRX 종목정보가 없다. data.krx로 먼저 수집한다")
@@ -104,7 +105,7 @@ if __name__ == "__main__":
     parser.add_argument("start")
     parser.add_argument("end")
     parser.add_argument("--only", choices=["price", "info"])
-    parser.add_argument("--monthly", action="store_true", help="달마다 첫 평일만")
+    parser.add_argument("--monthly", action="store_true", help="월별로 데이터가 있는 첫 거래일까지 조회")
     parser.add_argument("--workers", type=int, default=4)
     args = parser.parse_args()
     chosen = [k for k in ENDPOINTS if not args.only or k.endswith(args.only)]
