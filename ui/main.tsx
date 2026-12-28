@@ -364,8 +364,8 @@ function App() {
       working(false);
     }
   }
-  async function sync() {
-    setPool(await api("pool"));
+  async function sync(remote = false) {
+    setPool(remote ? await api("pool/sync", {}) : await api("pool"));
     setPairs(undefined);
     pick([]);
   }
@@ -405,12 +405,11 @@ function App() {
   }
   function submit(period: string) {
     action(async () => {
-      await api("run", {
-        request: crypto.randomUUID(),
-        draft: selected,
-        period,
-        demo,
-      });
+      const key = ["run", selected, period, demo].join(":");
+      const request = sessionStorage.getItem(key) || crypto.randomUUID();
+      sessionStorage.setItem(key, request);
+      await api("run", { request, draft: selected, period, demo });
+      sessionStorage.removeItem(key);
       await refresh();
     });
   }
@@ -579,7 +578,9 @@ function App() {
               ))}
             </div>
           ) : (
-            <button onClick={() => action(tab === 1 ? refresh : sync)}>
+            <button
+              onClick={() => action(tab === 1 ? refresh : () => sync(true))}
+            >
               <RefreshCw size={15} />
               {tab === 2 ? "동기화" : "새로고침"}
             </button>
@@ -953,7 +954,12 @@ function App() {
               <>
                 <p>
                   {pool.error ||
-                    "main · " + pool.commit?.slice(0, 8) + " · " + pool.updated}
+                    (pool.commit && pool.updated
+                      ? "main · " +
+                        pool.commit.slice(0, 8) +
+                        " · " +
+                        new Date(pool.updated).toLocaleString("ko-KR")
+                      : "공용 풀 확인 중…")}
                 </p>
                 {pool.items.length === 0 ? (
                   <p className="empty">등록된 공용 전략이 없습니다.</p>

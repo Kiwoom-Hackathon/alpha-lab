@@ -43,12 +43,18 @@ class Run(Input):
     demo: bool
 
 
-def snapshot(demo=False, *, strict=False):
+def snapshot(demo=False, *, strict=False, refresh=False):
     if demo:
         return {"items": [], "series": {}, "commit": "synthetic"}
-    from registry.pool import current
+    from registry import pool
 
-    return current(strict=strict)
+    if refresh:
+        try:
+            pool.refresh()
+        except ValueError:
+            if strict:
+                raise
+    return pool.current(strict=strict)
 
 
 def install(app, drafts):
@@ -142,7 +148,9 @@ def install(app, drafts):
                 return {"id": previous["id"]}
             spec = parse_spec(json.loads(research.draft(db, r.draft)["spec"]))
             source = research.latest_is(db, r.draft, r.demo)
-        pool = snapshot(r.demo, strict=r.period == "Test")
+        if r.period not in ("IS", "Test"):
+            raise ValueError("지원하지 않는 평가 구간")
+        pool = snapshot(r.demo, strict=r.period == "Test", refresh=True)
         if r.period == "Test":
             if not source or source["status"] != "PASS":
                 raise ValueError("먼저 IS를 통과하세요")
@@ -173,6 +181,11 @@ def install(app, drafts):
         pool = snapshot()
         return {k: v for k, v in pool.items() if k != "series"}
 
+    @router.post("/pool/sync")
+    def sync():
+        pool = snapshot(refresh=True)
+        return {k: v for k, v in pool.items() if k != "series"}
+
     @router.get("/pool/pairs")
     def pairs():
         from registry.gates import peer_correlations
@@ -184,7 +197,7 @@ def install(app, drafts):
     def export(key: str):
         from registry.pool import export_candidate
 
-        return export_candidate(research, key, snapshot(strict=True))
+        return export_candidate(research, key, snapshot(strict=True, refresh=True))
 
     @app.exception_handler(ValueError)
     async def invalid(req, exc):

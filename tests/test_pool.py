@@ -90,3 +90,61 @@ def test_git_gate(tmp_path, monkeypatch):
     git("commit", "-qm", "collision")
     with pytest.raises(ValueError, match="상관"):
         check(base, "HEAD", "alice")
+
+
+def test_candidate_output_contains_no_test_details(
+    tmp_path, monkeypatch, strategy_payload, passing_metrics
+):
+    from registry import pool
+    from registry.service import Research
+    from translator.drafts import DraftStore
+
+    store = DraftStore(tmp_path / "test.db", "alice")
+    store.initialize()
+    service = Research(store)
+    service.initialize()
+    key = store.save("s", strategy_payload, None)["draft_id"]
+    service.approve(key, 1)
+    meta = dict(
+        status="PASS",
+        criteria_version="1",
+        engine_version="1",
+        data_version="a" * 12,
+        policy=pool.load_policy(),
+    )
+    s = pd.Series(
+        np.arange(262) * 0.001, index=pd.bdate_range("2019-01-01", "2020-01-01")
+    )
+    service.finish(
+        service.reserve(key, "IS", "first", False),
+        {
+            **meta,
+            "excess": dict(zip(s.index.strftime("%Y-%m-%d"), s.tolist())),
+            "metrics": {**passing_metrics, "mdd": -0.1},
+        },
+    )
+    service.finish(
+        service.reserve(key, "Test", "second", False),
+        {**meta, "secret": "internal detail"},
+    )
+    candidate = service.history()[0]["candidate"]
+    monkeypatch.setattr(pool, "BASE", tmp_path)
+    monkeypatch.setattr(pool.prep, "data_version", lambda: "a" * 12)
+    snapshot = {"commit": "b" * 40, "items": [], "series": {}}
+    result = pool.export_candidate(service, candidate, snapshot)
+    public, returns = read_pair(tmp_path / result["path"])
+    assert "secret" not in public and "intent" not in public
+    assert public["test_passed"] and len(returns) == 262
+    with pytest.raises(ValueError):
+        pool.export_candidate(service, candidate, {**snapshot, "series": {"other": s}})
+    assert service.history()[0]["used"] == 1
+
+
+def test_corrupt_snapshot_cannot_exempt_first_candidate(tmp_path, monkeypatch):
+    from registry import pool
+
+    monkeypatch.setattr(pool, "CACHE", tmp_path)
+    assert pool.current()["series"] is None
+    (tmp_path / "current.json").write_text("{}")
+    with pytest.raises(ValueError):
+        pool.current(strict=True)

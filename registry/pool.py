@@ -180,6 +180,10 @@ def sync():
                 or not attr.startswith("100644 "),
                 "풀 경로 오류",
             )
+            invalid(
+                int(git("cat-file", "-s", f"{commit}:{path}")) > 1024 * 1024,
+                "풀 파일 크기 초과",
+            )
             (stage / key).mkdir(exist_ok=True)
             (stage / key / name).write_bytes(git("show", f"{commit}:{path}"))
         rows = [read_pair(p) for p in stage.iterdir()]
@@ -197,6 +201,23 @@ def sync():
         index.replace(CACHE / "current.json")
         (CACHE / "stale").unlink(missing_ok=True)
         return info
+
+
+def refresh():
+    """Only a host checkout can fetch. Containers consume the mounted snapshot."""
+    if (BASE / ".git").exists():
+        try:
+            sync()
+        except (
+            subprocess.SubprocessError,
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+        ) as exc:
+            raise ValueError(
+                "원격 main 동기화 실패 · 네트워크와 Git 접근 권한을 확인하세요"
+            ) from exc
 
 
 def current(strict=False):
