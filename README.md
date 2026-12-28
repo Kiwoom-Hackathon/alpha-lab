@@ -1,23 +1,66 @@
-# alpha-lab
-알파풀 구축을 위한 플랫폼
+# Alpha Lab
 
-## 로컬 MCP 시작
+각자 로컬에서 전략 초안을 만들고 승인한 뒤 IS·Test를 실행한다. 공용 알파풀에는 검증한 전략과 IS 일별 초과수익률만 Git으로 공유한다.
 
-현재 지원 범위는 공통 입력 계약, 시세 로딩, 수식 문법 검증과 개인별 전략 초안 저장이다.
-백테스트 실행과 승인 화면은 아직 제공하지 않는다. 저장소 루트에서 Python 3.13 기준으로 실행한다.
+## 빠른 시작
+
+저장소 루트에서 Docker Compose를 실행한다. 개인 연구를 시작하기 전에 `.env.example`을 참고해 `.env`의 `ALPHA_AUTHOR`에 본인 GitHub 사용자명을 지정한다. 예제는 별도 키 없이 동작한다.
+
+```sh
+docker compose up -d --build
+docker compose ps
+```
+
+[대시보드](http://127.0.0.1:5173)에서 **가상 시세 → 예제 열기 → 검증 후 초안 저장 → 조건 확인 및 승인 → IS 실행** 순으로 진행한다. IS를 통과하면 Test를 제출할 수 있다. 예제는 임의의 수익 패턴을 넣은 합성 자료다. 실데이터와 별도로 횟수를 집계하며 공용 등록을 허용하지 않는다.
+
+`docker compose down`으로 종료한다. 초안·승인·실행 이력은 `storage/research.db`, 시작일별 주문·일별 자산·보유 수량은 `storage/runs/`에 남는다. 백업할 때 서버를 종료하고 storage 디렉터리를 복사한다. 작성자 설정은 로컬 데이터 구분용이며 접근 인증을 대신하지 않는다. API와 화면 모두 루프백에만 바인딩한다.
+
+## 개발 환경
+
+Python 3.13, Node 22 기준이다. 호스트에서 알파풀을 가져오거나 Claude Desktop 어댑터를 사용할 때도 가상환경을 준비한다.
 
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python -m pytest -q
-.venv/bin/python -m uvicorn translator.server:create_app --factory --host 127.0.0.1 --port 8000
+npm --prefix ui ci
+npm --prefix ui run build
+node ui/smoke.mjs
 ```
 
-Docker를 쓰는 경우 위 서버 실행 대신 `docker compose up -d --build backend`를 실행한다.
-두 서버가 같은 포트를 공유할 수 없으므로 하나만 켠다. 종료는 터미널에서 Ctrl+C 또는
-`docker compose down`으로 한다. 호스트와 컨테이너 모두 `storage/research.db`를 사용한다.
-작성자는 환경 변수 `ALPHA_AUTHOR`로 지정하며 기본값은 `local`이다. 값을 바꾸면 이전 작성자의
-초안은 목록에서 보이지 않는다. 한 기기에서 사용하는 서비스이므로 외부에 공개하지 않는다.
+브라우저 검사는 설치된 Chrome과 임시 DB를 사용한다. Compose 대신 직접 실행하려면 아래 두 명령을 별도 터미널에서 실행한다. 두 방식을 같은 DB에 동시에 연결하지 않는다.
+
+```sh
+.venv/bin/python -m uvicorn translator.server:create_app --factory --host 127.0.0.1 --port 8000
+npm --prefix ui run dev
+```
+
+## 실데이터 준비
+
+KRX·DART 이용 권한과 호출 한도를 확인한 뒤 호스트에서 필요한 범위만 수집한다. 실제 시세와 키는 커밋하지 않는다. 2014년은 과거 창 준비, 2015~2021년은 IS, 2022~2024년은 Test다. OOS는 실행할 수 없다.
+
+```sh
+.venv/bin/python -m data.krx 2014-01-01 2024-12-31 --only price
+.venv/bin/python -m data.krx 2014-01-01 2024-12-31 --only info
+.venv/bin/python -m data.dart 2015 2024
+.venv/bin/python -m data.prep
+```
+
+전처리 이외에 시점별 거래 상태를 확인한 `data/processed/status.parquet`가 필요하다. 키는 `date`(거래일 timestamp), `code`(내부 문자열), 값은 `is_managed`, `halted`, `liquidating`(관리종목·거래정지·정리매매 여부, bool)이다. 날짜와 종목별로 한 행을 두고 미확인은 결측으로 유지한다. 원본에 없는 이력을 일괄 정상으로 추정하지 않는다. 불완전한 상태 자료, 가격 누락, 처리할 수 없는 권리 변화가 있으면 정식 통과를 보류한다.
+
+### 재현 조건
+
+- [연구 설정](registry/policy.json)은 초기 1억 원, 시작일 오프셋 0·1, 무작위 1,000회, 시드 42, Newey–West 시차 5를 사용한다. 파일럿 설정으로 확정 전 실거래에 사용하지 않는다. 변경 시 기준과 설정 버전을 함께 갱신한다.
+- 보유 20종목을 목표로 30위까지 유지하고 교체 자금을 분배한다. 매수 미체결은 취소하고 매도는 다음 날 재시도한다. 비용은 원 단위 반올림 전으로 계산한다. 가격제한폭은 기준가 대비 비율로 검사하며 실제 호가 단위 표본 대조는 별도로 필요하다.
+- 무작위 비교군은 실제 체결일·진입 및 교체 개수에 맞춰 동일비중 일별 수익률을 계산하고 실제 경로의 비용률을 차감한다. 비교군마다 개별 주문 원장을 재실행하지 않는다. IC는 다음 거래일 수익률을 사용한다. 창 민감도는 첫 기간 인수의 ±1일 변화다.
+- Test는 개인별 동일 아이디어당 3회다. 수정안은 부모를 유지하고 이름만 바뀐 동일 정규화 수식도 묶는다. 별도 입력한 유사 아이디어까지 자동 분류하지 않는다. 요청 재전송은 같은 ID를 재사용하며 예약 후 실행 오류·중단은 횟수에 남는다.
+
+## 공용 알파풀
+
+1. 호스트에서 `.venv/bin/python -m registry.pool`로 원격 main을 읽는다. 작업 트리는 바뀌지 않는다. 컨테이너는 Git 인증 정보 없이 호스트의 검증된 스냅샷을 읽는다. 컨테이너 사용 시 IS·Test·내보내기 전에 호스트 동기화를 실행한다. 직접 실행은 Git 체크아웃에서 자동으로 갱신한다.
+2. 동기화 실패 또는 1시간 경과 시 이전 자료는 조회만 허용한다. 새로 확인한 빈 풀만 상관 비교를 면제한다. 전략별로 날짜별 유효 시작일 수익률을 단순평균하고 공통 IS 252거래일 이상에서 부호 있는 Pearson 최대값이 0.7 미만인지 검사한다.
+3. 대시보드에서 실제 통과 후보를 내보낸다. `storage/exports/<main 커밋>/<UUID>/` 아래의 `strategy.json`과 `excess_returns.parquet` 두 파일을 검토 후 등록 브랜치의 `alpha_pool/<UUID>/`에만 복사한다. 개인 DB, 원본, Test 수치가 포함되지 않았는지 확인한다.
+4. 전략 등록은 코드 수정과 분리한다. [CI](.github/workflows/alpha-pool.yml)는 기준 브랜치의 검증기로 제출 파일과 기존 풀, 동시 제출 전략을 비교한다. main이 갱신되면 재동기화·재검증 후 다시 내보낸다. 저장소 관리자가 최신 main 필수 검사와 동료 승인 규칙을 설정한다. CI만으로 로컬 백테스트의 진위는 보장할 수 없다.
 
 ## 클라이언트 연결
 
