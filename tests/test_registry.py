@@ -26,3 +26,26 @@ def test_limits(tmp_path, strategy_payload):
             service.finish(rid, {"status": "FAIL", "metrics": {"secret": 1337}})
     assert "secret" not in str(service.history())
     assert service.history()[0]["used"] == 3
+
+
+def test_duplicate_idea_and_approval(tmp_path, strategy_payload):
+    store = DraftStore(tmp_path / "b.db", "one")
+    store.initialize()
+    service = Research(store)
+    service.initialize()
+    a = store.save("a", strategy_payload, None)
+    service.approve(a["draft_id"], 1)
+    assert store.page()["items"] == []
+    b = store.save(
+        "b",
+        {
+            **strategy_payload,
+            "intent": "renamed",
+            "expression": "delta(close,1)/delay(close,1)",
+        },
+        None,
+    )
+    assert b["status"] == "pending"
+    assert len({d["idea_id"] for d in service.drafts_list()}) == 1
+    with pytest.raises(ValueError):
+        service.approve(b["draft_id"], 2)
