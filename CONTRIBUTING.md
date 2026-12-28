@@ -22,6 +22,18 @@
 | 구조 개선 | `refactor/expr-parser` | `refactor: 수식 파서에서 타입 검사 분리` |
 | 테스트 | `test/rank-buffer` | `test: 순위 완충선 경계값 검증 추가` |
 
+## PR 제목
+
+PR 제목은 커밋 메시지와 같은 **`유형: 변경 내용`** 형식으로 작성한다. 유형은 `feat`, `fix`, `docs`, `refactor`, `test` 중 변경의 주된 목적에 맞게 소문자로 쓰고, 콜론 뒤에 한 칸을 띄운다.
+
+GitHub가 브랜치 이름으로 자동 생성한 제목은 PR을 열기 전에 변경한다. 커밋이 여러 개라면 PR 전체에서 무엇이 바뀌는지 한 줄로 요약한다.
+
+| 브랜치 | PR 제목 예시 |
+|---|---|
+| `feat/adj-correction` | `feat: 주가·재무 데이터 전처리 및 기업행위별 수정주가 보정 추가` |
+| `fix/data-loader-validation` | `fix: KRX 월별 수집 누락 및 DART 캐시 반환 범위 수정` |
+| `docs/pr-title-and-implementation` | `docs: PR 제목 규칙 추가 및 구현 계획 갱신` |
+
 ## 민감 정보와 데이터 관리
 
 - API 키, 접근 토큰, 비밀번호와 실제 `.env` 파일은 커밋하지 않는다. 공유할 환경 변수 이름은 `.env.example`에 실제 값을 비워 두고 기록한다.
