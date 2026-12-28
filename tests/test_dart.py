@@ -62,6 +62,29 @@ def test_batches_by_100_and_uses_cache(tmp_path, monkeypatch):
     assert len(sizes) == 6
 
 
+def test_cached_subset_filters_rows_and_dropped_corps(reply, tmp_path):
+    path = tmp_path / "dart" / "accounts" / "2023_FY.json.gz"
+    a = {"corp_code": "A", "rcept_no": "20241231000001"}
+    cached = {"corps": ["A", "B", "C", "D"], "rows": [
+        a, dict(a, corp_code="B"), dict(a, corp_code="C", rcept_no="20250101000001")
+    ], "dropped_corps": ["D"]}
+    common.save_json(path, cached)
+    assert dart.fetch_accounts(["A", "C"], 2023, "FY") == {
+        "corps": ["A", "C"], "rows": [a], "dropped_corps": ["C"]
+    }
+    assert common.load_json(path) == cached
+
+
+def test_future_year_rejected_before_io(monkeypatch, tmp_path):
+    monkeypatch.setattr(common, "RAW_DIR", tmp_path)
+    monkeypatch.setattr(dart, "target_corps", lambda: pytest.fail("read KRX"))
+    monkeypatch.setattr(dart, "call_list", lambda *a, **kw: pytest.fail("called DART"))
+    with pytest.raises(ValueError):
+        dart.fetch_accounts(["A"], 2025, "FY")
+    with pytest.raises(ValueError):
+        dart.collect(2024, 2025)
+
+
 def test_disclosures_fetch_only_missing_corps(tmp_path, monkeypatch):
     monkeypatch.setattr(common, "RAW_DIR", tmp_path)
     asked = []
