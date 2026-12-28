@@ -44,3 +44,49 @@ def test_export(tmp_path):
     with pytest.raises(ValueError):
         validate([(a, s), ({**item(), "expression": "rank( close )"}, -s)])
     validate([(a, s), ({**item(), "expression": "rank(open)"}, -s)])
+
+
+def test_git_gate(tmp_path, monkeypatch):
+    import subprocess
+    from registry.check_pr import check
+
+    monkeypatch.chdir(tmp_path)
+
+    def git(*args):
+        return (
+            subprocess.check_output(
+                [
+                    "git",
+                    "-c",
+                    "user.name=alice",
+                    "-c",
+                    "user.email=a@example.invalid",
+                    *args,
+                ]
+            )
+            .decode()
+            .strip()
+        )
+
+    git("init", "-q")
+    git("commit", "-qm", "base", "--allow-empty")
+    base = git("rev-parse", "HEAD")
+    a = {**item(), "pool_commit": base}
+    s = pd.Series(
+        np.arange(262) * 0.001, index=pd.bdate_range("2019-01-01", "2020-01-01")
+    )
+    write_pair(tmp_path / "alpha_pool", a, s)
+    git("add", "alpha_pool")
+    git("commit", "-qm", "first")
+    check(base, "HEAD", "alice")
+    with pytest.raises(ValueError):
+        check(base, "HEAD", "bob")
+    write_pair(
+        tmp_path / "alpha_pool",
+        {**item(), "pool_commit": base, "expression": "rank(open)"},
+        s,
+    )
+    git("add", "alpha_pool")
+    git("commit", "-qm", "collision")
+    with pytest.raises(ValueError, match="상관"):
+        check(base, "HEAD", "alice")

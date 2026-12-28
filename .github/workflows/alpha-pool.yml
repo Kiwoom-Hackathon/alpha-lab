@@ -1,0 +1,38 @@
+name: Alpha pool
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: .submitted
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Check the proposed tree with the base validator
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          git fetch --no-tags .submitted "$HEAD_SHA"
+          if [ ! -f registry/check_pr.py ]; then
+            test -z "$(git diff --name-only "$BASE" "$HEAD_SHA" -- 'alpha_pool/*/*.parquet')"
+            exit 0
+          fi
+          python -m pip install -r requirements.txt
+          python -m registry.check_pr "$BASE" "$HEAD_SHA" "$AUTHOR"
