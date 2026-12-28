@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 
 from backtest.engine import ENGINE, PERIODS, eligible_mask, run_backtest
-from backtest.metrics import aggregate, random_controls, diagnostics
+from backtest.metrics import aggregate, random_controls, diagnostics, control_bounds
 from backtest.sample import sample_market
 from contracts import BacktestConfig
 from data.market import load_market
@@ -168,7 +168,7 @@ def evaluate(spec, period, demo, pool, *, artifacts=None):
         years=len(annual),
         positive_years=int((annual > 0).sum()),
         nw_t_before_cost=nw_t(before, settings["lags"]),
-        random_percentile=float((controls < summary["net_return"]).mean()),
+        **control_bounds(controls, summary["net_return"]),
         **compare_pool(excess, pool["series"]),
     )
     if not demo and any(

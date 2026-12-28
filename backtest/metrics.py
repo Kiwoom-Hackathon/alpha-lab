@@ -55,7 +55,7 @@ def random_controls(market, eligible, run, repeats, seed):
                     candidates.loc[trades.signal_date.max()].eq(True).to_numpy()
                 )
                 if len(pool) < picks.shape[1] + buys:
-                    raise ValueError("무작위 비교군 종목 부족")
+                    return np.full(repeats, np.nan)
                 for _ in range(buys):
                     draw = rng.choice(pool, repeats)
                     duplicate = (draw[:, None] == picks).any(axis=1)
@@ -65,10 +65,25 @@ def random_controls(market, eligible, run, repeats, seed):
                     picks = np.column_stack((picks, draw))
         if picks.size:
             basket = returns[i, picks]
-            if not np.isfinite(basket).all():
-                raise ValueError("무작위 비교군 수익률 누락")
+            # Keep drawing on the original paths. Never replace delisted names with survivors.
+            basket[~np.isfinite(basket)] = np.nan
             wealth *= 1 + basket.mean(axis=1) - (row.gross_ret - row.net_ret)
     return wealth - 1
+
+
+def control_bounds(controls, net_return):
+    """Bound the win fraction over all draws, including unpriced paths."""
+    valid = np.isfinite(controls)
+    wins = int((valid & (controls < net_return)).sum())
+    missing = int((~valid).sum())
+    n = len(controls)
+    return dict(
+        random_percentile=None if missing else wins / n,
+        random_lower=wins / n,
+        random_upper=(wins + missing) / n,
+        random_missing=missing,
+        random_total=n,
+    )
 
 
 def trade_dependence(orders):

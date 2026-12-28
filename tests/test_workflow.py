@@ -14,7 +14,7 @@ def test_http_flow(tmp_path, strategy_payload, monkeypatch):
             "chart": [],
             "secret": "hidden",
             "excess": {},
-            "criteria_version": "1",
+            "criteria_version": "2",
         }
 
     monkeypatch.setattr(api, "evaluate", fake)

@@ -4,7 +4,7 @@ import math
 import numpy as np
 import pandas as pd
 
-CRITERIA = "1"
+CRITERIA = "2"
 
 
 def nw_t(series, lags):
@@ -70,6 +70,13 @@ def _check(metrics, is_run):
             if x is None or not math.isfinite(x)
             else ("PASS" if judge(x) else "FAIL")
         )
+        if key == "random_percentile" and metrics.get("random_missing"):
+            if judge(metrics["random_lower"]):
+                status = "PASS"
+            elif not judge(metrics["random_upper"]):
+                status = "FAIL"
+            else:
+                status = "INCOMPLETE"
         if key == "peer_corr" and metrics.get("pool_checked"):
             if not metrics["peers"]:
                 status = "PASS"

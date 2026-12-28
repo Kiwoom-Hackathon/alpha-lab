@@ -18,7 +18,7 @@ import pyarrow.parquet as pq
 
 from contracts import parse_spec
 from expr import normalize_expression
-from .gates import compare_pool, evaluate_is
+from .gates import CRITERIA, compare_pool, evaluate_is
 from .research import load_policy, research_version
 
 BASE = Path(__file__).resolve().parents[1]
@@ -269,7 +269,7 @@ def recheck(result, pool, spec):
         result["status"] != "PASS"
         or result["policy"] != load_policy()
         or result["data_version"] != research_version()
-        or result["criteria_version"] != "1"
+        or result["criteria_version"] != CRITERIA
         or result["engine_version"] != "1",
         "다시 판정해야 하는 IS 결과입니다",
     )

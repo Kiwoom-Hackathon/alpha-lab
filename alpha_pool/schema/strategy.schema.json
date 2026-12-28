@@ -62,7 +62,7 @@
       "const": "1"
     },
     "criteria_version": {
-      "const": "1"
+      "const": "2"
     },
     "config_version": {
       "const": "1"
