@@ -1,4 +1,4 @@
-"""Open DART 주요계정 원본 수집.
+"""Open DART 주요계정과 주요사항보고서 원본 수집.
 
 응답을 data/raw/dart/accounts/<연도>_<보고서>.json.gz에 저장한다.
 정정된 보고서는 API가 최신 정정본만 주므로, 접수일이 2024-12-31을 넘는 행은
@@ -19,6 +19,9 @@ from data import common, krx
 BASE_URL = "https://opendart.fss.or.kr/api/"
 REPORTS = {"Q1": "11013", "H1": "11012", "Q3": "11014", "FY": "11011"}
 BATCH = 100  # 다중회사 API의 1회 조회 한도
+
+# 감자, 분할, 분할합병, 합병 결정
+DISCLOSURES = ("crDecsn", "cmpDvDecsn", "cmpDvmgDecsn", "cmpMgDecsn")
 
 
 def call(endpoint: str, **params):
@@ -93,6 +96,38 @@ def fetch_accounts(corps, year: int, report: str, workers: int = 4) -> dict:
         result = _select_accounts(corps, rows)
     common.save_json(path, result)
     return result
+
+
+def fetch_disclosures(corps, workers: int = 8) -> dict:
+    """기업별 주요사항보고서. {고유번호: {API 이름: 행 목록}}
+
+    없는 기업만 조회하고, 중단돼도 이어받도록 100개사마다 저장한다.
+    """
+    path = common.RAW_DIR / "dart" / "disclosures.json.gz"
+    saved = common.load_json(path) if path.exists() else {}
+    todo = sorted(set(corps) - set(saved))
+
+    def one(corp):
+        found = {}
+        for endpoint in DISCLOSURES:
+            rows = call_list(
+                f"{endpoint}.json",
+                corp_code=corp,
+                bgn_de="20150101",
+                end_de=f"{common.LAST_ALLOWED:%Y%m%d}",
+            )
+            rows = [r for r in rows if common.parse_day(r["rcept_no"][:8]) <= common.LAST_ALLOWED]
+            if rows:
+                found[endpoint] = rows
+        return found
+
+    with ThreadPoolExecutor(workers) as pool:
+        for i in range(0, len(todo), BATCH):
+            batch = todo[i : i + BATCH]
+            saved.update(zip(batch, pool.map(one, batch)))
+            common.save_json(path, saved)
+            print("공시", i + len(batch), "/", len(todo), flush=True)
+    return {c: saved[c] for c in corps}
 
 
 def target_corps() -> list[str]:

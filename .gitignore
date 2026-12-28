@@ -5,6 +5,7 @@
 
 # 데이터와 산출물 (data/ 폴더의 코드는 올린다)
 data/raw/
+data/processed/
 *.parquet
 *.csv
 *.db
