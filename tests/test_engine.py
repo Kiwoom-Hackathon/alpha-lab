@@ -1,0 +1,71 @@
+from dataclasses import replace
+import pandas as pd
+import pytest
+from backtest.engine import (
+    run_backtest,
+    select_targets,
+    eligible_mask,
+    trade,
+    price_limit,
+)
+from backtest.metrics import summarize, aggregate
+from backtest.sample import sample_market
+from contracts import parse_spec, BacktestConfig
+from expr import evaluate_expression
+
+
+def test_cost_and_buffer():
+    assert trade(10000, 10, "buy", "mock")[0] == pytest.approx(-100400.175)
+    assert trade(10000, 10, "sell", "mock")[0] == pytest.approx(99400.275)
+    assert price_limit("2015-06-12") == 0.15 and price_limit("2015-06-15") == 0.3
+    assert select_targets(list(range(1, 40)), {30, 31}, {1, 30}, 20, 1.5) == [
+        30,
+        *range(2, 21),
+    ]
+    assert summarize(pd.Series([0, 0.2, -0.25, 110 / 90 - 1]))["mdd"] == pytest.approx(
+        -0.25
+    )
+
+
+def test_engine(strategy_payload):
+    m = sample_market("IS")
+    spec = parse_spec(strategy_payload)
+    mask = eligible_mask(m, "all")
+    scores = evaluate_expression(spec.expression, m, mask)
+    cfg = BacktestConfig("IS", 100000000, 1.5, (0,), "mock", "hold", 42)
+    out = run_backtest(spec, m, scores, mask, cfg)
+    assert (out.orders.trade_date > out.orders.signal_date).all()
+    assert out.orders.filled_qty.sum() > 0 and out.daily.cash.min() >= 0
+    assert out.daily.date.min().year == 2015 and out.daily.date.max().year == 2021
+    assert aggregate([out, out]).iloc[-1] == pytest.approx(
+        out.daily.excess_ret.iloc[-1]
+    )
+    assert out.daily.nav.iloc[-1] == pytest.approx(
+        (1 + out.daily.net_ret).prod() * cfg.initial_cash
+    )
+    assert (
+        run_backtest(
+            spec, m, scores, mask, replace(cfg, cost_version="stress")
+        ).daily.nav.iloc[-1]
+        < out.daily.nav.iloc[-1]
+    )
+
+
+def test_split_and_market_filters(strategy_payload):
+    m = sample_market("IS")
+    m = m[m.date < "2015-01-08"].copy()
+    cfg = BacktestConfig("IS", 100000000, 1.5, (0,), "mock", "hold", 42)
+    spec = parse_spec(strategy_payload)
+    mask = eligible_mask(m, "all")
+    scores = evaluate_expression("close", m, mask)
+    original = run_backtest(spec, m, scores, mask, cfg)
+    code = original.positions.code.iloc[0]
+    affected = (m.code == code) & (m.date >= "2015-01-05")
+    m.loc[affected, ["base_price", "raw_close", "raw_open"]] /= 2
+    m.loc[affected, "adj_factor"] = 2.0
+    split = run_backtest(spec, m, scores, mask, cfg)
+    assert split.daily.nav.tolist() == pytest.approx(original.daily.nav.tolist())
+    m["value"] = 1e9
+    assert eligible_mask(m, "all").iloc[-1]
+    m["value"] -= 1
+    assert not eligible_mask(m, "all").any()

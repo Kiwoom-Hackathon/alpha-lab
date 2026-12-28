@@ -1,4 +1,5 @@
 """Evaluate a checked expression over a trading-day × security matrix."""
+
 import ast
 import operator
 
@@ -22,9 +23,14 @@ def normalize_expression(text):
         if isinstance(node, ast.Name):
             return node.id
         if isinstance(node, ast.Constant):
-            return str(int(node.value)) if int(node.value) == node.value else str(node.value)
+            return (
+                str(int(node.value))
+                if int(node.value) == node.value
+                else str(node.value)
+            )
         name, args = _parts(node)
         return f"{name}({','.join(map(serialize, args))})"
+
     return serialize(parse_expression(text).body)
 
 
@@ -37,13 +43,19 @@ def lookback(text):
         if name.startswith("ts_") or name in ("delay", "delta"):
             extra = args[-1].value - int(name.startswith("ts_"))
         return extra + max(map(days, args))
+
     return days(parse_expression(text).body)
 
 
 def _rank(values):
     rank = values.rank(axis=1)
     n = values.count(axis=1)
-    return (rank - 1).div((n - 1).replace(0, np.nan), axis=0).fillna(.5).where(values.notna())
+    return (
+        (rank - 1)
+        .div((n - 1).replace(0, np.nan), axis=0)
+        .fillna(0.5)
+        .where(values.notna())
+    )
 
 
 def evaluate_expression(text, market, eligible, *, neutralize="none"):
@@ -53,7 +65,13 @@ def evaluate_expression(text, market, eligible, *, neutralize="none"):
     if neutralize not in ("none", "size"):
         raise ValueError("중립화 설정 오류")
     keys = pd.MultiIndex.from_frame(market[["date", "code"]])
-    mask = pd.Series(eligible.to_numpy(dtype=bool), index=keys).unstack().fillna(False).astype(bool)
+    mask = (
+        pd.Series(eligible.to_numpy(dtype=bool), index=keys)
+        .unstack()
+        .fillna(False)
+        .astype(bool)
+    )
+
     def wide(value):
         if isinstance(value, pd.DataFrame):
             return value
@@ -61,8 +79,11 @@ def evaluate_expression(text, market, eligible, *, neutralize="none"):
 
     def visit(node):
         if isinstance(node, ast.Name):
-            return pd.Series(market[node.id].to_numpy(dtype=float), index=keys).unstack().replace(
-                [np.inf, -np.inf], np.nan)
+            return (
+                pd.Series(market[node.id].to_numpy(dtype=float), index=keys)
+                .unstack()
+                .replace([np.inf, -np.inf], np.nan)
+            )
         if isinstance(node, ast.Constant):
             return node.value
         name, args = _parts(node)
@@ -80,29 +101,59 @@ def evaluate_expression(text, market, eligible, *, neutralize="none"):
             elif name == "ts_std":
                 result = window.std(ddof=0)
             else:
-                result = {"ts_mean": window.mean, "ts_min": window.min, "ts_max": window.max}[name]()
+                result = {
+                    "ts_mean": window.mean,
+                    "ts_min": window.min,
+                    "ts_max": window.max,
+                }[name]()
         elif name in ("rank", "zscore"):
             x = x.where(mask)
-            result = _rank(x) if name == "rank" else x.sub(x.mean(axis=1), axis=0).div(
-                x.std(axis=1, ddof=0).replace(0, np.nan), axis=0)
+            result = (
+                _rank(x)
+                if name == "rank"
+                else x.sub(x.mean(axis=1), axis=0).div(
+                    x.std(axis=1, ddof=0).replace(0, np.nan), axis=0
+                )
+            )
         elif name in ("neg", "abs", "log"):
-            result = {"neg": operator.neg, "abs": abs, "log": lambda a: np.log(a.where(a > 0))}[name](x)
+            result = {
+                "neg": operator.neg,
+                "abs": abs,
+                "log": lambda a: np.log(a.where(a > 0)),
+            }[name](x)
         elif name == "where":
-            result = wide(visit(args[1])).where(x.eq(1), wide(visit(args[2]))).where(x.notna())
+            result = (
+                wide(visit(args[1]))
+                .where(x.eq(1), wide(visit(args[2])))
+                .where(x.notna())
+            )
         else:
             y = wide(visit(args[1]))
             if name in ("gt", "lt"):
-                return (x > y if name == "gt" else x < y).astype(float).where(x.notna() & y.notna())
-            result = {"add": operator.add, "sub": operator.sub, "mul": operator.mul,
-                      "div": operator.truediv}[name](x, y)
+                return (
+                    (x > y if name == "gt" else x < y)
+                    .astype(float)
+                    .where(x.notna() & y.notna())
+                )
+            result = {
+                "add": operator.add,
+                "sub": operator.sub,
+                "mul": operator.mul,
+                "div": operator.truediv,
+            }[name](x, y)
         return result.replace([np.inf, -np.inf], np.nan)
 
     matrix = visit(tree.body).where(mask)
-    values = matrix.to_numpy()[matrix.index.get_indexer(market.date), matrix.columns.get_indexer(market.code)]
+    values = matrix.to_numpy()[
+        matrix.index.get_indexer(market.date), matrix.columns.get_indexer(market.code)
+    ]
     score = pd.Series(values, index=market.index, dtype=float)
     if neutralize == "size":
         pct = market.mcap.where(eligible).groupby(market.date).rank(pct=True)
         groups = score.groupby([market.date, np.ceil(pct * 5)])
-        score = ((groups.rank() - 1) / (groups.transform("count") - 1)).fillna(.5).where(
-            score.notna() & pct.notna())
+        score = (
+            ((groups.rank() - 1) / (groups.transform("count") - 1))
+            .fillna(0.5)
+            .where(score.notna() & pct.notna())
+        )
     return market[["date", "code"]].assign(alpha_score=score)
