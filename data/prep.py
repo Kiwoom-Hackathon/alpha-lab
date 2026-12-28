@@ -141,11 +141,20 @@ def adjust_prices(raw: pd.DataFrame, lookup=lambda stocks: {}) -> pd.DataFrame:
 
 
 def add_security_type(df: pd.DataFrame, info: pd.DataFrame) -> pd.DataFrame:
-    """증권 종류를 붙인다. 종목코드마다 고정된 속성이라 최근 값을 쓴다."""
-    last = info.sort_values("date").drop_duplicates("ISU_SRT_CD", keep="last")
-    last = last.set_index("ISU_SRT_CD")
-    df["sec_type"] = df["isu_cd"].map(last["SECUGRP_NM"])
-    df["stock_kind"] = df["isu_cd"].map(last["KIND_STKCERT_TP_NM"])
+    """종목별로 해당 거래일까지 관측된 가장 최근 분류만 연결한다."""
+    lookup = info[["date", "ISU_SRT_CD", "SECUGRP_NM", "KIND_STKCERT_TP_NM"]].rename(
+        columns={"ISU_SRT_CD": "isu_cd"})
+    keys = df[["date", "isu_cd"]].reset_index(drop=True)
+    for frame in (keys, lookup):
+        frame["date"] = frame["date"].astype("datetime64[ns]")
+        frame["isu_cd"] = frame["isu_cd"].astype("string")
+    order = keys.sort_values("date")
+    matched = pd.merge_asof(order, lookup.sort_values("date"), on="date", by="isu_cd",
+                            direction="backward")
+    matched.index = order.index
+    matched = matched.sort_index()
+    df["sec_type"] = matched["SECUGRP_NM"].array
+    df["stock_kind"] = matched["KIND_STKCERT_TP_NM"].array
     return df
 
 
@@ -154,9 +163,12 @@ def add_security_type(df: pd.DataFrame, info: pd.DataFrame) -> pd.DataFrame:
 def read_accounts() -> pd.DataFrame:
     rows = []
     for path in sorted((common.RAW_DIR / "dart" / "accounts").glob("*.json.gz")):
-        report = path.name.split(".")[0].split("_")[1]
+        year, report = path.name.split(".")[0].split("_")
+        if int(year) > common.LAST_ALLOWED.year:
+            continue
         rows += [{**r, "report": report} for r in common.load_json(path)["rows"]
-                 if r["account_nm"].strip() in ACCOUNTS]
+                 if r["account_nm"].strip() in ACCOUNTS
+                 and common.parse_day(r["rcept_no"][:8]) <= common.LAST_ALLOWED]
     return pd.DataFrame(rows)
 
 
