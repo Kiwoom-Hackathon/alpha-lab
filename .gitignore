@@ -27,3 +27,6 @@ venv/
 Thumbs.db
 
 /storage/
+
+/ui/node_modules/
+/ui/dist/

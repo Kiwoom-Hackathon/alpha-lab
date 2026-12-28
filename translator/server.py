@@ -97,6 +97,7 @@ def create_app(db_path=Path("storage/research.db")):
     @asynccontextmanager
     async def lifespan(app):
         drafts.initialize()
+        research.initialize()
         async with mcp.session_manager.run():
             yield
 
@@ -107,5 +108,8 @@ def create_app(db_path=Path("storage/research.db")):
     def health():
         return {"status": "ok"}
 
+    from ui.api import install
+
+    research = install(app, drafts)
     app.mount("/", transport)
     return app
