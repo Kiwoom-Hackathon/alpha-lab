@@ -73,14 +73,19 @@ def _select_accounts(corps, rows, dropped_corps=()):
 
 
 def fetch_accounts(corps, year: int, report: str, workers: int = 4) -> dict:
-    """여러 기업의 주요계정. {"corps", "rows", "dropped_corps"}"""
+    """여러 기업의 주요계정. {"corps", "rows", "dropped_corps"}
+
+    캐시에 없는 기업만 조회해 기존 캐시에 합친다.
+    """
     common.check_allowed(date(year, 1, 1))
     corps = sorted(set(corps))
     path = common.RAW_DIR / "dart" / "accounts" / f"{year}_{report}.json.gz"
+    cached = {"corps": [], "rows": [], "dropped_corps": []}
     if path.exists():
         cached = common.load_json(path)
-        if set(corps) <= set(cached["corps"]):
-            return _select_accounts(corps, cached["rows"], cached["dropped_corps"])
+    todo = sorted(set(corps) - set(cached["corps"]))
+    if not todo and path.exists():
+        return _select_accounts(corps, cached["rows"], cached["dropped_corps"])
 
     def one(batch):
         return call_list(
@@ -90,12 +95,14 @@ def fetch_accounts(corps, year: int, report: str, workers: int = 4) -> dict:
             reprt_code=REPORTS[report],
         )
 
-    batches = [corps[i : i + BATCH] for i in range(0, len(corps), BATCH)]
+    batches = [todo[i : i + BATCH] for i in range(0, len(todo), BATCH)]
     with ThreadPoolExecutor(workers) as pool:
-        rows = (row for batch in pool.map(one, batches) for row in batch)
-        result = _select_accounts(corps, rows)
-    common.save_json(path, result)
-    return result
+        new_rows = [row for batch in pool.map(one, batches) for row in batch]
+    merged = _select_accounts(
+        sorted({*cached["corps"], *todo}), cached["rows"] + new_rows, cached["dropped_corps"]
+    )
+    common.save_json(path, merged)
+    return _select_accounts(corps, merged["rows"], merged["dropped_corps"])
 
 
 def fetch_disclosures(corps, workers: int = 8) -> dict:

@@ -58,8 +58,12 @@ def test_batches_by_100_and_uses_cache(tmp_path, monkeypatch):
     assert len(dart.fetch_accounts(corps, 2017, "FY")["rows"]) == 250
     dart.fetch_accounts(corps[:10], 2017, "FY")
     assert sorted(sizes) == [50, 100, 100]
-    dart.fetch_accounts(corps + ["99999999"], 2017, "FY")
-    assert len(sizes) == 6
+    # 새 기업만 조회하고, 기존 캐시는 그대로 남는다.
+    added = dart.fetch_accounts(["99999999"], 2017, "FY")
+    assert sizes[3:] == [1]
+    assert [r["corp_code"] for r in added["rows"]] == ["99999999"]
+    assert len(dart.fetch_accounts(corps + ["99999999"], 2017, "FY")["rows"]) == 251
+    assert len(sizes) == 4
 
 
 def test_cached_subset_filters_rows_and_dropped_corps(reply, tmp_path):
