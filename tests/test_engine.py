@@ -97,3 +97,23 @@ def test_overlapping_series():
     assert aggregate(
         [result([0.01, None, 0.02]), result([0, None, None])]
     ).to_dict() == {0: 0.005, 2: 0.02}
+
+
+def test_is_with_delisted_random_member(monkeypatch, strategy_payload):
+    import json
+    from registry import research
+
+    market = sample_market("IS")
+    market = market[~((market.code == "S000") & (market.date >= "2016-01-15"))]
+    monkeypatch.setattr(research, "read_market", lambda *args: market)
+    spec = parse_spec(
+        dict(strategy_payload, expression="rank(op_income)", rebalance_days=40)
+    )
+    result = research.evaluate(
+        spec, "IS", False, dict(series={}, items=[], commit="a" * 40)
+    )
+    json.dumps(result, allow_nan=False)
+    assert len(result["annual"]) == 7
+    assert 0 < result["metrics"]["random_missing"] < 1000
+    assert result["checks"]["random_percentile"]["status"] == "INCOMPLETE"
+    assert result["status"] == "INCOMPLETE"
