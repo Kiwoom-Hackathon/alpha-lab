@@ -1,5 +1,11 @@
 """Shared strategy inputs. Parsing does not grant approval or execute a formula."""
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, field
+from datetime import date
+from math import isfinite
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 PERIODS = {"short_reaction": (5, 10), "trend": (20, 40), "fundamental_risk": (40, 60)}
 UNIVERSES = ("all", "kospi", "kosdaq", "large", "mid_small")
@@ -54,3 +60,59 @@ def parse_spec(payload: dict) -> StrategySpec:
             raise ContractError(name, f"허용값 {CHOICES[name]}")
         values[name] = value
     return StrategySpec(**values)
+
+
+@dataclass(frozen=True)
+class BacktestConfig:
+    """Explicit research inputs. Cost and order names refer to versioned policies."""
+    period: Literal["IS", "Test"]
+    initial_cash: int
+    buffer_ratio: float
+    start_offsets: tuple[int, ...]
+    cost_version: str
+    order_policy: str
+    seed: int
+    target_count: int = field(default=20, init=False)
+
+    def __post_init__(self):
+        if self.period not in ("IS", "Test"):
+            raise ContractError("period", "IS 또는 Test만 허용합니다")
+        if type(self.initial_cash) is not int or self.initial_cash <= 0:
+            raise ContractError("initial_cash", "양의 정수 원 단위가 필요합니다")
+        if (type(self.buffer_ratio) not in (float, int) or not isfinite(self.buffer_ratio)
+                or self.buffer_ratio < 1):
+            raise ContractError("buffer_ratio", "1 이상인 유한한 배수가 필요합니다")
+        if (not isinstance(self.start_offsets, tuple) or not self.start_offsets
+                or any(type(x) is not int or x < 0 for x in self.start_offsets)
+                or len(set(self.start_offsets)) != len(self.start_offsets)):
+            raise ContractError("start_offsets", "중복 없는 0 이상의 시작일 오프셋이 필요합니다")
+        for name in ("cost_version", "order_policy"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ContractError(name, "정책 식별자가 필요합니다")
+        if type(self.seed) is not int or self.seed < 0:
+            raise ContractError("seed", "0 이상인 정수가 필요합니다")
+
+
+@dataclass(frozen=True)
+class BacktestResult:
+    config: BacktestConfig
+    data_version: str
+    engine_version: str
+    start_offset: int
+    start: date
+    end: date
+    orders: "pd.DataFrame"
+    daily: "pd.DataFrame"
+    positions: "pd.DataFrame"
+    summary: dict[str, float]
+    warnings: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class PublicResult:
+    """UI boundary. Never serialize an internal Test run as a public result."""
+    is_metrics: dict[str, float]
+    is_reasons: tuple[str, ...]
+    test_passed: bool | None
+    candidate_id: str | None

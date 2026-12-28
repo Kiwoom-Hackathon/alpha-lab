@@ -24,3 +24,16 @@ def test_missing(strategy_payload):
     del strategy_payload["intent"]
     with pytest.raises(ContractError, match="intent"):
         parse_spec(strategy_payload)
+
+
+def test_execution_boundary():
+    from contracts import BacktestConfig, PublicResult
+    from dataclasses import asdict
+    args = dict(period="IS", initial_cash=100_000_000, buffer_ratio=1.5, start_offsets=(0, 1),
+                cost_version="mock", order_policy="fixture", seed=42)
+    assert BacktestConfig(**args).target_count == 20
+    for patch in ({"period": "OOS"}, {"initial_cash": -1}, {"start_offsets": (0, 0)}):
+        with pytest.raises(ContractError):
+            BacktestConfig(**{**args, **patch})
+    assert set(asdict(PublicResult({}, (), None, None))) == {
+        "is_metrics", "is_reasons", "test_passed", "candidate_id"}
