@@ -1,0 +1,113 @@
+import asyncio
+import time
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+import pytest
+from fastapi.testclient import TestClient
+
+from translator.server import create_app
+from ui import ingest
+
+
+def write_cache(directory):
+    for name in ingest.YEARS:
+        pq.write_table(pa.table({"x": [1]}), directory / name)
+    (directory / "meta.json").write_text('{"rows":11,"version":"test"}')
+
+
+def test_import_pipeline(tmp_path, monkeypatch):
+    monkeypatch.setattr(ingest.prep, "OUT_DIR", tmp_path)
+    calls = []
+    monkeypatch.setattr(ingest.krx, "collect", lambda *args: calls.append(args))
+    monkeypatch.setattr(ingest.dart, "collect", lambda *args: calls.append(args))
+
+    def build(workers):
+        write_cache(ingest.prep.OUT_DIR)
+
+    monkeypatch.setattr(ingest.prep, "build", build)
+    stages = []
+    ingest.collect(stages.append)
+    assert stages == list(ingest.STAGES)
+    assert calls == [
+        ("2014-01-01", "2024-12-31", ["kospi_price", "kosdaq_price"]),
+        ("2014-01-01", "2024-12-31", ["kospi_info", "kosdaq_info"]),
+        (2015, 2024),
+    ]
+    assert (tmp_path / "meta.json").exists()
+    monkeypatch.setattr(ingest.prep, "build", lambda workers: None)
+    with pytest.raises(ValueError):
+        ingest.build()
+    assert (tmp_path / "meta.json").exists()
+
+
+def test_auto_prepare(tmp_path, monkeypatch):
+    monkeypatch.setattr(ingest.prep, "OUT_DIR", tmp_path)
+    monkeypatch.setattr(ingest, "configured", lambda: False)
+    calls = []
+
+    async def run(report):
+        calls.append(1)
+        report("info")
+        if len(calls) == 1:
+            raise RuntimeError("private")
+        write_cache(tmp_path)
+        return 0
+
+    monkeypatch.setattr(ingest, "run", run)
+
+    def boot(expected):
+        with TestClient(create_app(tmp_path / "app.db"), base_url="http://127.0.0.1:8000") as client:
+            client.headers["X-Alpha-Session"] = client.get("/api/session").json()["token"]
+            for _ in range(100):
+                state = client.get("/api/state").json()
+                if state["ingestion"]["status"] != "running":
+                    break
+                time.sleep(.01)
+            assert state["ingestion"]["status"] == expected
+            assert state["ready"] == (expected == "done")
+            assert "private" not in str(state)
+
+    boot("idle")
+    assert not calls
+    monkeypatch.setattr(ingest, "configured", lambda: True)
+    boot("error")
+    boot("done")
+    boot("done")
+    assert len(calls) == 2
+    (tmp_path / "2016.parquet").unlink()
+    boot("done")
+    assert len(calls) == 3
+    monkeypatch.setattr(ingest, "configured", lambda: False)
+    boot("done")
+    assert len(calls) == 3
+
+
+def test_startup_nonblocking(tmp_path, monkeypatch):
+    monkeypatch.setattr(ingest.prep, "OUT_DIR", tmp_path)
+    monkeypatch.setattr(ingest, "configured", lambda: True)
+    stopped = []
+
+    async def run(report):
+        report("price")
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.append(True)
+
+    monkeypatch.setattr(ingest, "run", run)
+    with TestClient(create_app(tmp_path / "app.db"), base_url="http://127.0.0.1:8000") as client:
+        client.headers["X-Alpha-Session"] = client.get("/api/session").json()["token"]
+        assert client.get("/api/state").json()["ingestion"]["stage"] == "price"
+        assert client.get("/health").status_code == 200
+    assert stopped == [True]
+
+
+def test_env_configuration(tmp_path, monkeypatch):
+    monkeypatch.setattr(ingest.common, "ROOT", tmp_path)
+    for name in ("KRX_API_KEY", "DART_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    assert not ingest.configured()
+    (tmp_path / ".env").write_text("KRX_API_KEY=example1\nDART_API_KEY=example2\n")
+    assert ingest.configured()

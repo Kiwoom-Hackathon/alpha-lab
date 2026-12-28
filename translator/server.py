@@ -15,7 +15,7 @@ from expr import ExpressionError, OPERATORS, parse_expression
 from translator.drafts import DraftStore
 
 
-def create_app(db_path=Path("storage/research.db")):
+def create_app(db_path=Path("storage/research.db"), *, auto_prepare=True):
     drafts = DraftStore(db_path, os.getenv("ALPHA_AUTHOR") or "local")
     mcp = FastMCP(
         "Alpha Lab",
@@ -98,7 +98,7 @@ def create_app(db_path=Path("storage/research.db")):
     async def lifespan(app):
         drafts.initialize()
         research.initialize()
-        async with mcp.session_manager.run():
+        async with mcp.session_manager.run(), startup(auto_prepare):
             yield
 
     app = FastAPI(lifespan=lifespan, title="Alpha Lab")
@@ -110,6 +110,6 @@ def create_app(db_path=Path("storage/research.db")):
 
     from ui.api import install
 
-    research = install(app, drafts)
+    research, startup = install(app, drafts)
     app.mount("/", transport)
     return app

@@ -5,7 +5,7 @@ from translator.server import create_app
 
 def test_tools(tmp_path, strategy_payload):
     db = tmp_path / "test.db"
-    with TestClient(create_app(db), base_url="http://127.0.0.1:8000") as client:
+    with TestClient(create_app(db, auto_prepare=False), base_url="http://127.0.0.1:8000") as client:
         assert client.get("/health").is_success
 
         def rpc(method, params):

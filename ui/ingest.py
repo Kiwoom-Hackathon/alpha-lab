@@ -1,0 +1,106 @@
+"""One local import. Only stage identifiers cross the worker's output pipe."""
+
+import os
+import asyncio
+import json
+import signal
+from contextlib import suppress
+
+import pyarrow.parquet as pq
+import sys
+from tempfile import TemporaryDirectory
+from pathlib import Path
+
+from dotenv import dotenv_values
+
+from data import common, dart, krx, prep
+
+
+STAGES = ("price", "info", "accounts", "prepare")
+
+
+YEARS = [f"{year}.parquet" for year in range(2014, 2025)]
+
+
+def cached(directory):
+    """Read only metadata, never the full price history."""
+    try:
+        meta = json.loads((directory / "meta.json").read_text(encoding="utf-8"))
+        counts = [pq.read_metadata(directory / name).num_rows for name in YEARS]
+        return bool(meta["version"]) and min(counts) > 0 and sum(counts) == meta["rows"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def build():
+    # Keep the last published dataset intact if preparation fails.
+    target = prep.OUT_DIR
+    target.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=target) as directory:
+        stage = Path(directory)
+        prep.OUT_DIR = stage
+        try:
+            prep.build(workers=2)
+        finally:
+            prep.OUT_DIR = target
+        if not cached(stage):
+            raise ValueError("incomplete dataset")
+        (target / "meta.json").unlink(missing_ok=True)
+        for name in [*YEARS, "meta.json"]:
+            (stage / name).replace(target / name)
+
+
+def collect(report):
+    for kind in STAGES[:2]:
+        report(kind)
+        krx.collect("2014-01-01", "2024-12-31",
+                    [key for key in krx.ENDPOINTS if key.endswith(kind)])
+    report("accounts")
+    dart.collect(2015, 2024)
+    report("prepare")
+    build()
+
+
+def configured():
+    values = dotenv_values(common.ROOT / ".env")
+    return all((os.getenv(key) or values.get(key) or "").strip()
+               for key in ("KRX_API_KEY", "DART_API_KEY"))
+
+
+async def run(report):
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-m", "ui.ingest", "--worker", cwd=common.ROOT,
+        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL, start_new_session=True,
+    )
+    try:
+        async for line in proc.stdout:
+            stage = line.decode().strip()
+            if stage in STAGES:
+                report(stage)
+        return await proc.wait()
+    finally:
+        if proc.returncode is None:
+            # Include the preprocessing pool when the server shuts down.
+            with suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGTERM)
+            await proc.wait()
+
+
+if __name__ == "__main__":
+    from contextlib import redirect_stdout
+    from zipfile import BadZipFile
+
+    if not configured():
+        sys.exit("KRX_API_KEY와 DART_API_KEY를 .env에 설정하세요.")
+    if "--worker" not in sys.argv:
+        collect(lambda name: print(name, flush=True))
+        sys.exit(0)
+    output = sys.stdout
+    try:
+        with redirect_stdout(None):
+            collect(lambda name: print(name, file=output, flush=True))
+    except (common.ApiError, BadZipFile):
+        sys.exit(2)
+    except OSError:
+        sys.exit(3)

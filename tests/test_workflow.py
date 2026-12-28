@@ -18,7 +18,7 @@ def test_http_flow(tmp_path, strategy_payload, monkeypatch):
 
     monkeypatch.setattr(api, "evaluate", fake)
     with TestClient(
-        create_app(tmp_path / "a.db"), base_url="http://127.0.0.1:8000"
+        create_app(tmp_path / "a.db", auto_prepare=False), base_url="http://127.0.0.1:8000"
     ) as c:
         assert c.post("/api/drafts", json={}).status_code == 403
         token = c.get("/api/session").json()["token"]

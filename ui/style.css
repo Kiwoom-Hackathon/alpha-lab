@@ -679,3 +679,54 @@ tr:hover {
     padding-inline: 5px;
   }
 }
+.setup {
+  display: grid;
+  grid-template-columns: 1.15fr 1fr;
+  gap: 16px;
+  align-items: start;
+}
+.config {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 20px 0 14px;
+  border-block: 1px solid var(--edge);
+  padding: 16px 0;
+}
+.setup .hint {
+  padding: 6px 0;
+}
+.stage {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  font-size: 13px;
+}
+.stage:not(.PASS) {
+  background: #f1f3f6;
+  color: var(--muted);
+}
+.stage.current {
+  color: var(--accent);
+}
+.setup .warn {
+  font-size: 13px;
+  padding: 14px;
+}
+@media (max-width: 1050px) {
+  .setup {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+}
+@media (max-width: 520px) {
+  nav {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  nav button {
+    margin: 1px 0;
+  }
+}

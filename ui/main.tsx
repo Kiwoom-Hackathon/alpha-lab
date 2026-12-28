@@ -30,6 +30,7 @@ import {
 import "pretendard/dist/web/static/pretendard-subset.css";
 import "@fontsource/jetbrains-mono/400.css";
 import "./style.css";
+import { DataSetup, type ImportState } from "./DataSetup";
 import type { Row, Pair } from "./Chart";
 const Chart = lazy(() => import("./Chart"));
 const Editor = lazy(() => import("./Editor"));
@@ -324,6 +325,12 @@ function Details({ run, other }: { run: Run; other?: Run }) {
   );
 }
 function App() {
+  const [job, setJob] = useState<ImportState>({
+    status: "idle",
+    stage: null,
+    hasStatus: false,
+    configured: false,
+  });
   const [tab, go] = useState(0),
     [drafts, setDrafts] = useState<Draft[]>([]),
     [runs, setRuns] = useState<Run[]>([]),
@@ -360,6 +367,7 @@ function App() {
     setDrafts(v.drafts);
     setRuns(v.runs);
     setReady(v.ready);
+    if (v.ingestion) setJob(v.ingestion);
     setAuthor(v.author);
   }
   async function action(fn: () => Promise<void>) {
@@ -386,14 +394,14 @@ function App() {
     });
   }, []);
   useEffect(() => {
-    if (active) {
+    if (active || job.status === "running") {
       const t = setInterval(
         () => refresh().catch((e) => fail(e.message)),
         2000,
       );
       return () => clearInterval(t);
     }
-  }, [active]);
+  }, [active, job.status]);
   function open(d: string) {
     select(d);
     editSpec(null);
@@ -423,8 +431,8 @@ function App() {
       await refresh();
     });
   }
-  const pages = ["시뮬레이션", "실험 기록", "알파풀"],
-    icons = [FlaskConical, History, Layers3];
+  const pages = ["시뮬레이션", "실험 기록", "알파풀", "데이터 준비"],
+    icons = [FlaskConical, History, Layers3, Database];
   const form = edit && (
     <>
       <div className="row">
@@ -512,6 +520,7 @@ function App() {
     fail("");
     notify("");
     if (i === 2) action(sync);
+    if (i === 3 || i === 0) action(refresh);
   };
   const poolRuns = runs.filter(
     (r) =>
@@ -572,6 +581,7 @@ function App() {
                   "전략 초안을 검토하고 과거 데이터로 검증합니다.",
                   "개인별 실행 이력과 IS 결과를 비교합니다.",
                   "두 구간을 통과한 전략과 팀 공용 전략을 관리합니다.",
+                  "서버의 자동 수집 및 전처리 상태를 확인합니다.",
                 ][tab]
               }
             </p>
@@ -591,7 +601,7 @@ function App() {
             </div>
           ) : (
             <button
-              onClick={() => action(tab === 1 ? refresh : () => sync(true))}
+              onClick={() => action(tab === 2 ? () => sync(true) : refresh)}
             >
               <RefreshCw size={15} />
               {tab === 2 ? "동기화" : "새로고침"}
@@ -604,12 +614,17 @@ function App() {
           </p>
         )}
         {notice && <p>{notice}</p>}
+        {tab === 3 && <DataSetup job={job} ready={ready} />}
         {tab === 0 && (
           <>
             {!demo && !ready && (
               <p className="warn">
-                전처리 데이터가 없습니다. README의 실데이터 준비 절차를
-                확인하세요.
+                {job.status === "running"
+                  ? "데이터를 준비하고 있습니다."
+                  : "실데이터 준비가 필요합니다."}{" "}
+                <button className="link" onClick={() => nav(3)}>
+                  준비 상태 보기 <ArrowRight size={14} />
+                </button>
               </p>
             )}
             <section className="steps" aria-label="전략 검증 현황">

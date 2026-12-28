@@ -1,6 +1,8 @@
 """Local dashboard only. MCP tools have no access to these operations."""
 
+import asyncio
 import json
+from contextlib import asynccontextmanager, suppress
 import secrets
 from threading import Lock
 
@@ -18,6 +20,7 @@ from registry.gates import CRITERIA
 from registry.research import evaluate, load_policy, research_version
 from registry.service import Research
 from data import prep
+from ui import ingest
 from contracts import parse_spec
 
 
@@ -61,6 +64,8 @@ def install(app, drafts):
     research = Research(drafts)
     secret = secrets.token_hex(32)
     worker = Lock()
+    progress = {"status": "idle", "stage": None}
+
 
     def guard(req: Request):
         origin = req.headers.get("origin")
@@ -71,7 +76,7 @@ def install(app, drafts):
             not in [
                 f"http://{h}:{port}"
                 for h in ("localhost", "127.0.0.1")
-                for port in (5173, 8000)
+                for port in (5173, 5174, 8000)
             ]
         ):
             raise HTTPException(403)
@@ -96,13 +101,49 @@ def install(app, drafts):
         res.headers["Cache-Control"] = "no-store"
         return {"token": secrets_hash(key)}
 
+    async def prepare():
+        def report(stage):
+            progress.update(stage=stage)
+
+        try:
+            result = await ingest.run(report)
+            messages = {
+                2: "API 키, 서비스 이용 권한과 호출 한도를 확인하세요.",
+                3: "데이터 폴더 쓰기 권한과 저장 공간을 확인하세요.",
+            }
+            if result or not ingest.cached(prep.OUT_DIR):
+                progress.update(status="error", message=messages.get(
+                    result, "수집 데이터와 전처리 환경의 메모리를 확인하세요."))
+            else:
+                progress.update(status="done")
+        except Exception:
+            progress.update(status="error", message="수집 프로세스를 실행할 수 없습니다.")
+
+    @asynccontextmanager
+    async def startup(enabled):
+        available = ingest.cached(prep.OUT_DIR)
+        configured = ingest.configured()
+        progress.update(status="done" if available else "idle", configured=configured, stage=None)
+        task = None
+        if enabled and configured and not available:
+            progress.update(status="running")
+            task = asyncio.create_task(prepare())
+        try:
+            yield
+        finally:
+            if task:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+
     @router.get("/state")
     def state():
         return dict(
             author=research.author,
             drafts=research.drafts_list(),
             runs=research.history(),
-            ready=(prep.OUT_DIR / "meta.json").is_file(),
+            ready=progress["status"] == "done",
+            ingestion={**progress, "hasStatus": (prep.OUT_DIR / "status.parquet").is_file()},
         )
 
     @router.get("/chart/{rid}")
@@ -139,6 +180,8 @@ def install(app, drafts):
 
     @router.post("/run")
     def submit(r: Run, tasks: BackgroundTasks):
+        if not r.demo and progress["status"] != "done":
+            raise HTTPException(409, "데이터 준비가 끝난 뒤 실행하세요.")
         with research.db() as db:
             previous = db.execute(
                 "SELECT id FROM runs WHERE author=? AND request=? AND draft=? AND period=? AND demo=?",
@@ -206,4 +249,4 @@ def install(app, drafts):
         return JSONResponse({"detail": str(exc)}, status_code=400)
 
     app.include_router(router)
-    return research
+    return research, startup

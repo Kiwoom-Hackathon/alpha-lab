@@ -12,7 +12,7 @@ import sys,uvicorn
 from pathlib import Path
 from fastapi.staticfiles import StaticFiles
 from translator.server import create_app
-app=create_app(Path(sys.argv[1])/"test.db")
+app=create_app(Path(sys.argv[1])/"test.db", auto_prepare=False)
 app.router.routes.pop()
 app.mount("/", StaticFiles(directory="ui/dist",html=True))
 uvicorn.run(app,host="127.0.0.1",port=int(sys.argv[2]),log_level="error")
@@ -42,6 +42,13 @@ try {
     page.getByRole("button", { name, exact: true }).click({ timeout: 10000 });
   await page.getByText("저장된 초안이 없습니다").waitFor();
   await page.screenshot({ path: join(tmpdir(), "alpha-home.png") });
+  await click("데이터 준비");
+  await page.getByText("KRX 일별 시세").waitFor();
+  assert.equal(await page.locator("input").count(), 0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.setViewportSize({ width: 1330, height: 850 });
+  await click("시뮬레이션");
   await click("예제 열기");
   await click("검증 후 초안 저장");
   await click("조건 확인 및 승인");
