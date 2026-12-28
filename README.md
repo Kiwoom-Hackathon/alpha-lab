@@ -50,7 +50,17 @@ npm --prefix ui run dev
 .venv/bin/python -m data.prep
 ```
 
+**PR #7 병합 후** 각 팀원은 기존 원본이 있는 로컬에서 가상환경을 활성화하고 `python -m data.prep`을 다시 실행한 뒤 백엔드를 재시작한다. Docker에서는 새 이미지로 `docker compose run --rm backend python -m data.prep`을 실행한다. 전처리 버전이 달라진 캐시는 재사용하지 않는다. 판정 기준도 v2로 변경되어 이전 IS 결과로 실데이터 Test를 제출할 수 없다.
+
+### 거래 상태 이력 가져오기
+
 전처리 이외에 시점별 거래 상태를 확인한 `data/processed/status.parquet`가 필요하다. 키는 `date`(거래일 timestamp), `code`(내부 문자열), 값은 `is_managed`, `halted`, `liquidating`(관리종목·거래정지·정리매매 여부, bool)이다. 날짜와 종목별로 한 행을 두고 미확인은 결측으로 유지한다. 원본에 없는 이력을 일괄 정상으로 추정하지 않는다. 불완전한 상태 자료, 가격 누락, 처리할 수 없는 권리 변화가 있으면 정식 통과를 보류한다.
+
+`data.prep`은 이 파일을 생성하지 않는다. 파일이 없으면 관리 여부가 미확인인 코스피 종목이 제외되고 코스피 단독 평가는 보류된다.
+
+1. 팀이 이용 권한을 가진 시점별 거래 상태 원장이나 거래소 지정·해제 공시를 대조해 그날 알 수 있었던 상태만 일별 UTF-8 CSV로 정리한다. 원천 자료는 저장소에서 제공하지 않는다.
+2. 첫 행은 `date,code,is_managed,halted,liquidating`이다. 날짜는 YYYY-MM-DD, 코드는 연도별 Parquet의 내부 코드 그대로 쓴다. 앞자리 0과 `_2` 같은 접미사를 보존한다. 상태는 true/false 또는 1/0, 미확인은 빈칸으로 쓴다. 준비 기간을 포함해 2014~2024년을 대상으로 한다.
+3. 저장소 루트에서 `python -m data.status data/raw/status.csv`를 실행한다. Windows에서는 `.venv\Scripts\python.exe -m data.status data/raw/status.csv`를 사용할 수 있다. 중복 키, 시세와 불일치하는 키, 잘못된 값이 있으면 이전 파일을 유지한다. 누락 행은 정상으로 간주하지 않는다. 팀은 동일한 파일을 사용하며 파일 변경 후에는 IS를 다시 실행한다.
 
 팀의 기준 파일을 검토할 때 `.venv/bin/python -m registry.calendar_export`로 IS 거래일만 출력한다. 누락된 거래일과 휴장일을 확인하고 승인한 JSON 배열을 `registry/is_sessions.json`으로 별도 코드 변경에 포함한다. 이 파일이 있으면 CI가 기간 내 날짜 전체를 대조한다. 없으면 IS 범위·주말·중복·정렬 및 공통 거래일 수까지 검사하며 휴장일과 누락일 전체를 확인할 수 없다.
 

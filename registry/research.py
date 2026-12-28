@@ -54,7 +54,10 @@ def read_market(period, demo):
             pd.MultiIndex.from_frame(frame[["date", "code"]])
         )
         for key in ("is_managed", "halted", "liquidating"):
-            frame[key] = book[key].astype("boolean").array
+            values = book[key].astype("boolean").array
+            if key in frame:
+                values = pd.Series(values, index=frame.index).fillna(frame[key]).array
+            frame[key] = values
         # Unconfirmed statuses cannot authorize a trade. Preserve incompleteness below.
         frame.attrs["incomplete_status"] = bool(
             frame[["is_managed", "halted", "liquidating"]].isna().any().any()
@@ -69,6 +72,16 @@ def evaluate(spec, period, demo, pool, *, artifacts=None):
         period, settings["initial_cash"], 1.5, offsets, "mock", "hold", settings["seed"]
     )
     frame = read_market(period, demo)
+    if (
+        not demo
+        and spec.universe == "kospi"
+        and frame.loc[frame.market == "KOSPI", "is_managed"].isna().all()
+    ):
+        return dict(
+            status="INCOMPLETE",
+            criteria_version=CRITERIA,
+            message="코스피 관리종목 이력이 없습니다. data/processed/status.parquet을 확인하세요.",
+        )
     flags = eligible_mask(frame, spec.universe)
     scores = evaluate_expression(
         spec.expression, frame, flags, neutralize=spec.neutralize
@@ -97,7 +110,9 @@ def evaluate(spec, period, demo, pool, *, artifacts=None):
         or not {"halted", "liquidating"} <= set(frame)
         or frame[["halted", "liquidating"]].isna().any().any()
     ):
-        warnings.append("종목별 거래 상태 파일 미확인")
+        warnings.append(
+            "종목별 거래 상태 이력 미확인 · data/processed/status.parquet 확인 필요"
+        )
     summary = pd.DataFrame([r.summary for r in runs]).mean(numeric_only=True).to_dict()
     summary.update(
         stress_excess=float(np.mean([r.summary["net_excess"] for r in stress])),

@@ -1,4 +1,5 @@
 import asyncio
+import json
 import time
 
 import pyarrow as pa
@@ -14,7 +15,7 @@ from ui import ingest
 def write_cache(directory):
     for name in ingest.YEARS:
         pq.write_table(pa.table({"x": [1]}), directory / name)
-    (directory / "meta.json").write_text('{"rows":11,"version":"test"}')
+    (directory / "meta.json").write_text(json.dumps({"rows":11,"version":ingest.prep.data_version()}),encoding="utf-8")
 
 
 def test_import_pipeline(tmp_path, monkeypatch):
@@ -82,6 +83,8 @@ def test_auto_prepare(tmp_path, monkeypatch):
     monkeypatch.setattr(ingest, "configured", lambda: False)
     boot("done")
     assert len(calls) == 3
+    monkeypatch.setattr(ingest.prep,"data_version",lambda:"changed")
+    boot("idle")
 
 
 def test_startup_nonblocking(tmp_path, monkeypatch):

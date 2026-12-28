@@ -27,7 +27,7 @@ def cached(directory):
     try:
         meta = json.loads((directory / "meta.json").read_text(encoding="utf-8"))
         counts = [pq.read_metadata(directory / name).num_rows for name in YEARS]
-        return bool(meta["version"]) and min(counts) > 0 and sum(counts) == meta["rows"]
+        return meta["version"] == prep.data_version() and min(counts) > 0 and sum(counts) == meta["rows"]
     except (OSError, ValueError, KeyError, TypeError):
         return False
 

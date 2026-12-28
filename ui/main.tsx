@@ -623,6 +623,9 @@ function App() {
         {tab === 3 && <DataSetup job={job} ready={ready} />}
         {tab === 0 && (
           <>
+            {!demo && ready && !job.hasStatus && (
+              <p className="warn">status.parquet이 없어 관리종목 여부가 미확인인 코스피 종목은 제외됩니다. 정식 통과에는 거래 상태 이력이 필요합니다.</p>
+            )}
             {!demo && !ready && (
               <p className="warn">
                 {job.status === "running"
