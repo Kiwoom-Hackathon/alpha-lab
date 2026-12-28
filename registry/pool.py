@@ -24,7 +24,9 @@ from .research import load_policy, research_version
 BASE = Path(__file__).resolve().parents[1]
 CACHE = BASE / "storage/pool"
 CALENDAR = BASE / "registry/is_sessions.json"
-SCHEMA = json.loads((BASE / "alpha_pool/schema/strategy.schema.json").read_text())
+SCHEMA = json.loads(
+    (BASE / "alpha_pool/schema/strategy.schema.json").read_text(encoding="utf-8")
+)
 PAIR = {"strategy.json", "excess_returns.parquet"}
 TABLE = pa.schema([("date", pa.date32()), ("excess_return", pa.float64())])
 
@@ -45,7 +47,9 @@ def duplicate_key(row):
 
 def validate(rows):
     sessions = (
-        pd.to_datetime(json.loads(CALENDAR.read_text())) if CALENDAR.is_file() else None
+        pd.to_datetime(json.loads(CALENDAR.read_text(encoding="utf-8")))
+        if CALENDAR.is_file()
+        else None
     )
     ids = set()
     expressions = set()
@@ -114,7 +118,7 @@ def read_pair(folder):
             p.is_symlink() or not p.is_file() or p.stat().st_size > 1024 * 1024,
             "허용하지 않는 파일",
         )
-    meta = json.loads((folder / "strategy.json").read_text())
+    meta = json.loads((folder / "strategy.json").read_text(encoding="utf-8"))
     invalid(
         str(UUID(folder.name)) != folder.name or folder.name != meta["strategy_id"],
         "전략 ID 불일치",
@@ -140,7 +144,8 @@ def write_pair(root, meta, series):
         folder = Path(temp) / meta["strategy_id"]
         folder.mkdir()
         (folder / "strategy.json").write_text(
-            json.dumps(meta, ensure_ascii=False, allow_nan=False, indent=2) + "\n"
+            json.dumps(meta, ensure_ascii=False, allow_nan=False, indent=2) + "\n",
+            encoding="utf-8",
         )
         pq.write_table(
             pa.Table.from_arrays([series.index.date, series.to_numpy()], schema=TABLE),
@@ -203,7 +208,7 @@ def sync():
             updated=datetime.now(timezone.utc).isoformat(),
         )
         index = Path(temp) / "index"
-        index.write_text(json.dumps(info))
+        index.write_text(json.dumps(info), encoding="utf-8")
         index.replace(CACHE / "current.json")
         (CACHE / "stale").unlink(missing_ok=True)
         return info
@@ -228,7 +233,7 @@ def refresh():
 
 def current(strict=False):
     try:
-        info = json.loads((CACHE / "current.json").read_text())
+        info = json.loads((CACHE / "current.json").read_text(encoding="utf-8"))
         directory = CACHE / str(UUID(info["snapshot"]))
         rows = [read_pair(p) for p in directory.iterdir()]
         validate(rows)

@@ -22,7 +22,7 @@ POLICY_PATH = Path(__file__).with_name("policy.json")
 
 
 def load_policy():
-    return json.loads(POLICY_PATH.read_text())
+    return json.loads(POLICY_PATH.read_text(encoding="utf-8"))
 
 
 def research_version():

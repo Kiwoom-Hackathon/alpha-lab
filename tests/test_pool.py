@@ -29,12 +29,24 @@ def item():
     )
 
 
-def test_export(tmp_path):
+def test_export(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    read, write = Path.read_text, Path.write_text
+    monkeypatch.setattr(
+        Path, "read_text", lambda p, encoding="cp949": read(p, encoding=encoding)
+    )
+    monkeypatch.setattr(
+        Path,
+        "write_text",
+        lambda p, data, encoding="cp949": write(p, data, encoding=encoding),
+    )
     a = item()
     s = pd.Series(
         np.arange(262) * 0.001, index=pd.bdate_range("2019-01-01", "2020-01-01")
     )
     path = write_pair(tmp_path, a, s)
+    assert "종가 순위" in (path / "strategy.json").read_bytes().decode("utf-8")
     b, t = read_pair(path)
     assert b == a and list(t) == list(s)
     with pytest.raises(ValueError):
