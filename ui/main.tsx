@@ -1,5 +1,5 @@
 import { createRoot } from "react-dom/client";
-import { useState as state, useEffect, lazy, Suspense } from "react";
+import { useState, useEffect, lazy, Suspense } from "react";
 import {
   Activity,
   ArrowRight,
@@ -199,10 +199,11 @@ function Table<T>({ data, columns }: { data: T[]; columns: ColumnDef<T>[] }) {
   );
 }
 function Details({ run, other }: { run: Run; other?: Run }) {
-  const [points, set] = state<Row[]>([]),
-    [second, setSecond] = state<Row[]>(),
-    [error, fail] = state("");
+  const [points, set] = useState<Row[]>([]),
+    [second, setSecond] = useState<Row[]>(),
+    [error, fail] = useState("");
   useEffect(() => {
+    if (!run.result.metrics) return;
     let alive = true;
     Promise.all([
       api("chart/" + run.id),
@@ -218,7 +219,7 @@ function Details({ run, other }: { run: Run; other?: Run }) {
     return () => {
       alive = false;
     };
-  }, [run.id, other?.id]);
+  }, [run.id, run.status, other?.id]);
   const { metrics: m, checks, annual, message } = run.result;
   if (!m) return <p>{message || labels[run.status]}</p>;
   return (
@@ -227,7 +228,9 @@ function Details({ run, other }: { run: Run; other?: Run }) {
         <h2>IS 결과</h2>
         {badge(run.status)}
         <span className="grow" />
-        <small>2015 – 2021</small>
+        <small>
+          {points.length ? points[0].date + " – " + points.at(-1)?.date : "IS"}
+        </small>
       </section>
       {m.warnings?.map((s: string) => (
         <p key={s} className="warn">
@@ -301,25 +304,25 @@ function Details({ run, other }: { run: Run; other?: Run }) {
   );
 }
 function App() {
-  const [tab, go] = state(0),
-    [drafts, setDrafts] = state<Draft[]>([]),
-    [runs, setRuns] = state<Run[]>([]),
-    [ready, setReady] = state(false),
-    [author, setAuthor] = state("");
-  const [demo, simulate] = state(true),
-    [selected, select] = state(""),
-    [edit, editSpec] = state<Spec | null>(null),
-    [busy, working] = state(false),
-    [error, fail] = state(""),
-    [notice, notify] = state("");
-  const [filter, search] = state(""),
-    [status, filterStatus] = state(""),
-    [since, setSince] = state(""),
-    [compare, choose] = state<Run[]>([]),
-    [detail, show] = state<Run>(),
-    [pool, setPool] = state<Pool>({ items: [], commit: null }),
-    [pairs, setPairs] = state<Pair>(),
-    [pending, toggle] = state(false);
+  const [tab, go] = useState(0),
+    [drafts, setDrafts] = useState<Draft[]>([]),
+    [runs, setRuns] = useState<Run[]>([]),
+    [ready, setReady] = useState(false),
+    [author, setAuthor] = useState("");
+  const [demo, simulate] = useState(true),
+    [selected, select] = useState(""),
+    [edit, editSpec] = useState<Spec | null>(null),
+    [busy, working] = useState(false),
+    [error, fail] = useState(""),
+    [notice, notify] = useState("");
+  const [filter, search] = useState(""),
+    [status, filterStatus] = useState(""),
+    [since, setSince] = useState(""),
+    [compare, choose] = useState<Run[]>([]),
+    [detail, show] = useState<Run>(),
+    [pool, setPool] = useState<Pool>({ items: [], commit: null }),
+    [pairs, setPairs] = useState<Pair>(),
+    [pending, toggle] = useState(false);
   const draft = drafts.find((d) => d.id === selected);
   const history = runs.filter((r) => r.draft === selected && !!r.demo === demo);
   const last = history.find((r) => r.period === "IS"),

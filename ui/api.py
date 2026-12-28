@@ -58,11 +58,16 @@ def install(app, drafts):
 
     def guard(req: Request):
         origin = req.headers.get("origin")
-        if origin and origin not in [
-            f"http://{h}:{port}"
-            for h in ("localhost", "127.0.0.1")
-            for port in (5173, 8000)
-        ]:
+        if (
+            origin
+            and origin != str(req.base_url).rstrip("/")
+            and origin
+            not in [
+                f"http://{h}:{port}"
+                for h in ("localhost", "127.0.0.1")
+                for port in (5173, 8000)
+            ]
+        ):
             raise HTTPException(403)
         if req.url.path != "/api/session":
             cookie = req.cookies.get("alpha_session", "")
