@@ -102,6 +102,7 @@ def evaluate(spec, period, demo, pool, *, artifacts=None):
     summary.update(
         stress_excess=float(np.mean([r.summary["net_excess"] for r in stress])),
         warnings=warnings,
+        notices=sorted({msg for run in runs + stress for msg in run.notices}),
     )
     result = dict(
         config=asdict(cfg),

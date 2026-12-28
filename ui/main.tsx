@@ -244,9 +244,10 @@ function Details({ run, other }: { run: Run; other?: Run }) {
       )}
       {m.warnings?.map((s: string) => (
         <p key={s} className="warn">
-          {s}
+          통과 차단 · {s}
         </p>
       ))}
+      {m.notices?.map((s: string) => <p key={s}>기록 · {s}</p>)}
       {Object.entries(checks || {})
         .filter(([, c]) => c.status !== "PASS")
         .map(([k, c]) => (

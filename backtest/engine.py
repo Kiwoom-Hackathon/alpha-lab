@@ -82,9 +82,7 @@ def run_backtest(spec, market, scores, eligible, config, *, offset=None):
     m["heat"] = m.value / m.groupby("code").value.transform(
         lambda s: s.shift().rolling(20).mean()
     )
-    m["factor"] = (
-        m.groupby("code").adj_factor.transform(lambda s: s / s.shift()).fillna(1)
-    )
+    m["factor"] = m.groupby("code").adj_factor.transform(lambda s: s / s.shift())
     m["bench"] = m.ret.where(m.groupby("code").allowed.shift().eq(True))
     m = m[m.date.between(start, end)]
     first = m.loc[m.score.notna(), "date"].min()
@@ -95,24 +93,42 @@ def run_backtest(spec, market, scores, eligible, config, *, offset=None):
     held, marks, pending = {}, {}, set()
     target, signal = None, None
     warnings, orders, positions, daily = set(), [], [], []
-    if not {"halted", "liquidating"}.issubset(m) or m.is_managed.isna().any():
+    notices = set()
+    if m.reindex(columns=["halted", "liquidating", "is_managed"]).isna().any().any():
         warnings.add("거래정지·정리매매·관리종목 이력 미확인")
     for i, (date, rows) in enumerate(days):
         if i < offset:
             continue
         table = rows.set_index("code")
-        for c in held:
+        unverified = set()
+        if "adj_unverified" in table:
+            unverified = {
+                code.split("_")[0]
+                for code in table.index[table.adj_unverified.fillna(False)]
+            }
+        for c in list(held):
+            if c.split("_")[0] in unverified:
+                warnings.add("확인되지 않은 권리 조정")
             if c not in table.index:
                 warnings.add("보유 종목 가격 또는 상장 이력 누락")
                 continue
             ratio = table.at[c, "factor"]
-            if not np.isclose(ratio, 1):
+            if pd.isna(ratio) or not np.isfinite(ratio) or ratio <= 0:
+                warnings.add("확인되지 않은 권리 조정")
+            elif not np.isclose(ratio, 1):
                 adjusted = held[c] * ratio
                 if not math.isclose(adjusted, round(adjusted), abs_tol=1e-6):
-                    warnings.add("단주 또는 권리 조정 확인 필요")
+                    notices.add("1주 미만 단주 반올림")
                 held[c] = int(round(adjusted))
-            if not table.at[c, "traded"]:
-                warnings.add("보유 종목 거래 중단 확인 필요")
+                if not held[c]:
+                    del held[c]
+                    pending.discard(c)
+            if not table.at[c, "traded"] or (
+                "halted" in table
+                and pd.notna(table.at[c, "halted"])
+                and table.at[c, "halted"]
+            ):
+                notices.add("보유 종목 거래 중단")
         turnover = friction = 0.0
         buys = []
         if target is not None:
@@ -250,4 +266,5 @@ def run_backtest(spec, market, scores, eligible, config, *, offset=None):
         p,
         stats,
         tuple(sorted(warnings)),
+        tuple(sorted(notices)),
     )

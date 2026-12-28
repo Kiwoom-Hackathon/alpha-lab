@@ -64,3 +64,12 @@ def test_delisted_control_is_not_redrawn(split):
     paths = random_controls(market, market.ret.notna(), run, 1000, 42)
     assert 0 < np.isnan(paths).sum() < 1000
     np.testing.assert_allclose(paths[np.isfinite(paths)], 0.1)
+
+
+def test_only_warnings_block(passing_metrics):
+    for gate in (evaluate_is, evaluate_test):
+        assert gate(dict(passing_metrics, notices=["거래 중단"]))["status"] == "PASS"
+        assert (
+            gate(dict(passing_metrics, warnings=["종가 누락"]))["status"]
+            == "INCOMPLETE"
+        )

@@ -65,6 +65,21 @@ def test_split_and_market_filters(strategy_payload):
     m.loc[affected, "adj_factor"] = 2.0
     split = run_backtest(spec, m, scores, mask, cfg)
     assert split.daily.nav.tolist() == pytest.approx(original.daily.nav.tolist())
+    m.loc[affected, "adj_factor"] = 1.000123
+    m.loc[affected, ["traded", "halted"]] = [False, True]
+    paused = run_backtest(spec, m, scores, mask, cfg)
+    assert not paused.warnings
+    assert set(paused.notices) == {"보유 종목 거래 중단", "1주 미만 단주 반올림"}
+    m["adj_unverified"] = False
+    m.loc[affected, "adj_unverified"] = True
+    m.loc[affected, "code"] = code + "_2"
+    scores.loc[affected, "code"] = code + "_2"
+    missing = run_backtest(spec, m, scores, mask, cfg)
+    assert {
+        "확인되지 않은 권리 조정",
+        "보유 종목 가격 또는 상장 이력 누락",
+        "종가 누락",
+    } <= set(missing.warnings)
     m["value"] = 1e9
     assert eligible_mask(m, "all").iloc[-1]
     m["value"] -= 1

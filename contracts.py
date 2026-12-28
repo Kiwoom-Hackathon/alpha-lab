@@ -106,7 +106,8 @@ class BacktestResult:
     daily: "pd.DataFrame"
     positions: "pd.DataFrame"
     summary: dict[str, float]
-    warnings: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()  # blocks formal validation
+    notices: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
