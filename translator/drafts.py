@@ -52,18 +52,19 @@ class DraftStore:
                     if not parent:
                         raise ValueError("부모 초안을 찾을 수 없습니다")
                     idea_id, version = parent[0], parent[1] + 1
-                else:
-                    # A renamed exact formula must not reset the personal submission budget.
-                    existing = db.execute(
-                        "SELECT idea_id, spec FROM drafts WHERE author=? ORDER BY rowid",
-                        (self.author,),
-                    )
-                    for idea, previous in existing:
-                        if (
-                            normalize_expression(json.loads(previous)["expression"])
-                            == canonical
-                        ):
-                            idea_id = idea
+                # A parent may carry a budget forward, never switch an existing formula to another.
+                for idea, previous in db.execute(
+                    "SELECT idea_id, spec FROM drafts WHERE author=? ORDER BY rowid",
+                    (self.author,),
+                ):
+                    if (
+                        normalize_expression(json.loads(previous)["expression"])
+                        == canonical
+                    ):
+                        if parent_id is not None and idea != idea_id:
+                            raise ValueError("다른 아이디어에 등록된 동일 수식입니다")
+                        idea_id = idea
+                        if parent_id is None:
                             break
                 status = "unsupported" if spec["unsupported"] else "pending"
                 db.execute(

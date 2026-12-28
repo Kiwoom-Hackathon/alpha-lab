@@ -26,6 +26,15 @@ def test_limits(tmp_path, strategy_payload):
             service.finish(rid, {"status": "FAIL", "metrics": {"secret": 1337}})
     assert "secret" not in str(service.history())
     assert service.history()[0]["used"] == 3
+    other = drafts.save(
+        "other", {**strategy_payload, "expression": "rank(close)"}, None
+    )
+    with pytest.raises(ValueError, match="다른 아이디어"):
+        drafts.save(
+            "bypass",
+            {**strategy_payload, "expression": "delta(close,1)/delay(close,1)"},
+            other["draft_id"],
+        )
 
 
 def test_duplicate_idea_and_approval(tmp_path, strategy_payload):
