@@ -1,0 +1,62 @@
+import pytest
+
+from data import common, dart
+
+
+class FakeResponse:
+    def __init__(self, body):
+        self.body = body
+
+    def json(self):
+        return self.body
+
+
+@pytest.fixture
+def reply(tmp_path, monkeypatch):
+    monkeypatch.setattr(common, "RAW_DIR", tmp_path)
+    monkeypatch.setenv("DART_API_KEY", "secret-key")
+
+    def set_body(body):
+        monkeypatch.setattr(common, "get", lambda url, **kw: FakeResponse(body))
+
+    return set_body
+
+
+def test_drops_rows_filed_after_cutoff(reply):
+    reply({"status": "000", "list": [
+        {"corp_code": "A", "rcept_no": "20241231000001"},
+        {"corp_code": "B", "rcept_no": "20250102000001"},
+    ]})
+    result = dart.fetch_accounts(["A", "B"], 2023, "FY")
+    assert [r["rcept_no"] for r in result["rows"]] == ["20241231000001"]
+    assert result["dropped_corps"] == ["B"]
+
+
+def test_no_data_is_empty(reply):
+    reply({"status": "013", "message": "없음"})
+    assert dart.fetch_accounts(["A", "B"], 2014, "FY")["rows"] == []
+
+
+def test_quota_error_is_raised_and_not_cached(reply, tmp_path):
+    reply({"status": "020", "message": "한도 초과"})
+    with pytest.raises(common.ApiError):
+        dart.fetch_accounts(["A", "B"], 2018, "FY")
+    assert not list(tmp_path.rglob("*.gz"))
+
+
+def test_batches_by_100_and_uses_cache(tmp_path, monkeypatch):
+    monkeypatch.setattr(common, "RAW_DIR", tmp_path)
+    sizes = []
+
+    def fake_call_list(endpoint, corp_code, **params):
+        batch = corp_code.split(",")
+        sizes.append(len(batch))
+        return [{"corp_code": c, "rcept_no": "20180402000001"} for c in batch]
+
+    monkeypatch.setattr(dart, "call_list", fake_call_list)
+    corps = [f"{i:08d}" for i in range(250)]
+    assert len(dart.fetch_accounts(corps, 2017, "FY")["rows"]) == 250
+    dart.fetch_accounts(corps[:10], 2017, "FY")
+    assert sorted(sizes) == [50, 100, 100]
+    dart.fetch_accounts(corps + ["99999999"], 2017, "FY")
+    assert len(sizes) == 6
