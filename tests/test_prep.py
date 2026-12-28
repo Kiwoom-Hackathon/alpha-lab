@@ -50,12 +50,67 @@ def test_no_trade_day_has_missing_prices():
     assert not row["traded"] and not row["open_tradable"]
 
 
-def test_capital_reduction_mismatch_is_flagged():
-    # 10:1 감자인데 기준가가 10배가 아니라 12배
-    exact = [("2018-01-02", 100, 100, 0, 1, 1000), ("2018-01-03", 1000, 1000, 0, 1, 100)]
-    off = [("2018-01-02", 100, 100, 0, 1, 1000), ("2018-01-03", 1200, 1200, 0, 1, 100)]
-    assert prep.adjust_prices(price_rows("A", exact))["adj_unverified"].tolist() == [False, False]
-    assert prep.adjust_prices(price_rows("A", off))["adj_unverified"].tolist() == [False, True]
+def reduction_filing(before, after, listed="2018년 01월 05일"):
+    return lambda stocks: {s: {"crDecsn": [{
+        "cr_std": "-", "crsc_nstklstprd": listed,
+        "bfcr_tisstk_ostk": f"{before:,}", "atcr_tisstk_ostk": f"{after:,}",
+    }]} for s in stocks}
+
+
+HALT = [("2018-01-02", 100, 100, 0, 1, 1000), ("2018-01-03", 0, 100, 0, 0, 1000)]
+
+
+def test_confirmed_reduction_keeps_real_gain():
+    # 10:1 감자, 이론가 1,000원인데 기준가 1,200원, 종가 1,320원
+    rows = HALT + [("2018-01-05", 1200, 1320, 120, 1, 100)]
+    df = prep.adjust_prices(price_rows("A0", rows), reduction_filing(1000, 100))
+    assert df["adj_case"].iloc[2] == "reduction" and df["code"].nunique() == 1
+    assert df["ret"].iloc[2] == pytest.approx(0.32)
+    assert df["close"].iloc[2] == pytest.approx(132)
+    assert df["base_price"].iloc[2] == 1200
+
+
+@pytest.mark.parametrize("lookup", [
+    lambda stocks: {},                                       # 공시 없음
+    reduction_filing(1000, 200),                             # 공시 비율이 주식 수와 다름
+    reduction_filing(1000, 100, listed="2019년 01월 05일"),  # 다른 시기의 공시
+])
+def test_unconfirmed_reduction_splits_code(lookup):
+    rows = HALT + [("2018-01-05", 1200, 1200, 0, 1, 100), ("2018-01-08", 1200, 1320, 120, 1, 100)]
+    df = prep.adjust_prices(price_rows("A0", rows), lookup)
+    assert df["code"].tolist() == ["A0", "A0", "A0_2", "A0_2"]
+    assert df["adj_unverified"].tolist() == [False, False, True, False]
+    assert np.isnan(df["ret"].iloc[2]) and df["ret"].iloc[3] == pytest.approx(0.1)
+
+
+def test_reduction_with_impossible_gain_is_unverified():
+    rows = HALT + [("2018-01-05", 5000, 5000, 0, 1, 100)]
+    df = prep.adjust_prices(price_rows("A0", rows), reduction_filing(1000, 100))
+    assert df["adj_case"].iloc[2] == "unverified"
+
+
+def test_resumed_trading_keeps_real_gain():
+    # 주식 수 변화 없이 기준가 100원 → 200원으로 재개
+    rows = HALT + [("2018-01-05", 200, 220, 20, 1, 1000)]
+    df = prep.adjust_prices(price_rows("A0", rows))
+    assert df["adj_case"].iloc[2] == "resumed"
+    assert df["ret"].iloc[2] == pytest.approx(1.2)
+    assert df["close"].iloc[2] == pytest.approx(220)
+
+
+def test_share_cancellation_with_same_base_is_normal():
+    rows = [("2018-01-02", 100, 100, 0, 1, 1000), ("2018-01-03", 100, 110, 10, 1, 900)]
+    df = prep.adjust_prices(price_rows("A0", rows))
+    assert df["adj_case"].iloc[1] == "unchanged" and not df["adj_unverified"].any()
+    assert df["ret"].iloc[1] == pytest.approx(0.1)
+
+
+def test_demerger_uses_krx_base():
+    lookup = lambda stocks: {s: {"cmpDvDecsn": [{"dvdt": "2018년 01월 04일"}]} for s in stocks}
+    rows = HALT + [("2018-01-05", 80, 88, 8, 1, 500)]
+    df = prep.adjust_prices(price_rows("A0", rows), lookup)
+    assert df["adj_case"].iloc[2] == "demerger" and df["code"].nunique() == 1
+    assert df["ret"].iloc[2] == pytest.approx(0.1)
 
 
 def test_relisted_stock_becomes_new_code():

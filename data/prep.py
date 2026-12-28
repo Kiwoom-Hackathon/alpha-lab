@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from data import common, dart, krx
+from data import common, corp_actions, dart, krx
 
 OUT_DIR = common.ROOT / "data" / "processed"
 
@@ -27,12 +27,11 @@ FIELDS = PRICE_FIELDS + BALANCE + FLOW
 ENGINE_FIELDS = [
     "isu_cd", "name", "market", "sector_type", "sec_type", "stock_kind",
     "raw_open", "raw_high", "raw_low", "raw_close", "base_price", "adj_factor",
-    "traded", "open_tradable", "is_spac", "is_managed", "adj_unverified",
+    "traded", "open_tradable", "is_spac", "is_managed", "adj_case", "adj_unverified",
     "balance_filed", "flow_filed",
 ]
 
 FIN_VALID_DAYS = 270
-MISMATCH = 0.05  # 기준가와 주식 수 비율의 허용 차이
 
 KRX_NUMERIC = {
     "TDD_OPNPRC": "raw_open", "TDD_HGPRC": "raw_high", "TDD_LWPRC": "raw_low",
@@ -63,38 +62,67 @@ def read_prices(year: int) -> pd.DataFrame:
     return out
 
 
-def adjust_prices(raw: pd.DataFrame) -> pd.DataFrame:
-    """수정주가와 거래 상태를 만든다.
+def _review_adjustments(df, prev, lookup) -> tuple[pd.Series, pd.Series]:
+    """의심스러운 날의 분류와, 확인된 경우의 주식 교환 비율."""
+    case = pd.Series(pd.NA, index=df.index, dtype="string")
+    ratio = pd.Series(np.nan, index=df.index)
+    suspects = corp_actions.is_suspicious(
+        prev["raw_close"], df["base_price"], prev["shares"], df["shares"]
+    )
+    if not suspects.any():
+        return case, ratio
+
+    traded = df["raw_volume"] > 0
+    stock = df["isu_cd"]
+    last_day = df["date"].where(traded).groupby(stock).ffill().groupby(stock).shift()
+    last_shares = df["shares"].where(traded).groupby(stock).ffill().groupby(stock).shift()
+    events = pd.DataFrame({
+        "date": df["date"], "isu_cd": stock, "base_price": df["base_price"],
+        "shares": df["shares"], "prev_close": prev["raw_close"], "prev_shares": prev["shares"],
+        "last_traded": last_day, "last_traded_shares": last_shares,
+        "after_halt": prev["raw_volume"] == 0,
+    })[suspects]
+    events["is_common"] = events["isu_cd"].str.endswith("0")
+    # 기준가가 그대로인 날은 공시를 볼 필요가 없다.
+    changed = events["base_price"] != events["prev_close"]
+    found = lookup(events.loc[changed, "isu_cd"].unique()) if changed.any() else {}
+    for event in events.itertuples():
+        name, value = corp_actions.classify(event, found.get(event.isu_cd, {}))
+        case[event.Index], ratio[event.Index] = name, value
+    return case, ratio
+
+
+def adjust_prices(raw: pd.DataFrame, lookup=lambda stocks: {}) -> pd.DataFrame:
+    """수정주가와 거래 상태를 만든다. lookup은 종목코드별 DART 공시를 돌려준다.
 
     수정계수는 첫 거래일을 1로 두고 앞으로 누적한다. 과거 값이 나중의 분할로
     바뀌지 않아, 뒤 날짜를 잘라내도 같은 값이 나온다.
     """
     df = raw.sort_values(["isu_cd", "date"], ignore_index=True)
+    df["base_price"] = df["raw_close"] - df.pop("change")
 
-    # 시장 전체 거래일 기준으로 공백이 있으면 재상장이다. 별도 종목으로 나눠
-    # 이동평균이 공백을 넘지 않게 한다.
+    # 시장 전체 거래일 기준으로 공백이 있으면 재상장이다.
     days = pd.Index(np.sort(df["date"].unique()))
     order = pd.Series(days.get_indexer(df["date"]), index=df.index)
     relisted = order.groupby(df["isu_cd"]).diff().gt(1)
-    part = relisted.groupby(df["isu_cd"]).cumsum()
-    df["code"] = df["isu_cd"].where(part == 0, df["isu_cd"] + "_" + (part + 1).astype(str))
+    prev = df.groupby("isu_cd")[["raw_close", "shares", "raw_volume"]].shift()
+    prev = prev.mask(relisted)
 
-    by_code = df.groupby("code", sort=False)
-    prev_close, prev_shares = by_code["raw_close"].shift(), by_code["shares"].shift()
-    df["base_price"] = df["raw_close"] - df.pop("change")
+    df["adj_case"], ratio = _review_adjustments(df, prev, lookup)
+    df["adj_unverified"] = (df["adj_case"] == corp_actions.UNVERIFIED).fillna(False).astype(bool)
 
-    step = (prev_close / df["base_price"]).fillna(1.0)
-    df["adj_factor"] = step.groupby(df["code"], sort=False).cumprod()
+    # 재상장과 확인하지 못한 조정은 별도 종목으로 나눠, 이동 창이 그날을 넘지 않게 한다.
+    part = (relisted | df["adj_unverified"]).groupby(df["isu_cd"]).cumsum()
+    df["code"] = df["isu_cd"]
+    split = part > 0
+    df.loc[split, "code"] = df.loc[split, "isu_cd"] + "_" + (part[split] + 1).astype(str)
+    prev_close = prev["raw_close"].mask(df["adj_unverified"])
+
+    # 하루 계수: 보통은 전일 종가 / 기준가, 확인된 감자와 거래재개는 1 / 교환 비율
+    step = (1 / ratio).fillna(prev_close / df["base_price"])
+    df["adj_factor"] = step.fillna(1.0).groupby(df["code"], sort=False).cumprod()
     # 상장 첫날 등락률은 공모가 기준이라 쓰지 않는다.
-    df["ret"] = (df["raw_close"] / df["base_price"] - 1).where(prev_close.notna())
-
-    # 주식 수가 줄거나 기준가가 올랐는데 둘의 비율이 맞지 않으면 실제 손익이
-    # 기준가에 묻혔을 수 있다. 인적분할처럼 정상인 경우도 포함된다.
-    price_ratio = df["base_price"] / prev_close
-    share_ratio = prev_shares / df["shares"]
-    df["adj_unverified"] = ((price_ratio / share_ratio - 1).abs() > MISMATCH) & (
-        (share_ratio > 1 + MISMATCH) | (price_ratio > 1 + MISMATCH)
-    )
+    df["ret"] = df["raw_close"] * step / prev_close - 1
 
     df["traded"] = df["raw_volume"] > 0
     df["open_tradable"] = df["raw_open"] > 0
@@ -104,9 +132,10 @@ def adjust_prices(raw: pd.DataFrame) -> pd.DataFrame:
     df["close"] = df["raw_close"] * df["adj_factor"]
     df["volume"] = df.pop("raw_volume") / df["adj_factor"]
 
-    df["is_spac"] = df["sector_type"].str.startswith("SPAC") | df["name"].str.contains("스팩")
+    sector, name = df["sector_type"].astype("category"), df["name"].astype("category")
+    df["is_spac"] = sector.str.startswith("SPAC") | name.str.contains("스팩")
     # 코스피는 KRX가 소속부를 주지 않아 관리종목 여부를 알 수 없다.
-    managed = df["sector_type"].str.startswith("관리종목").astype("boolean")
+    managed = sector.str.startswith("관리종목").astype("boolean")
     df["is_managed"] = managed.mask(df["market"] == "KOSPI")
     return df
 
@@ -212,7 +241,9 @@ def attach_fundamentals(prices, balance, flows, corp_of: dict) -> pd.DataFrame:
 
 def data_version() -> str:
     """원본 파일과 전처리 코드가 같으면 같은 값. 시도 로그의 데이터 버전으로 쓴다."""
-    digest = hashlib.sha256(Path(__file__).read_text(encoding="utf-8").encode())
+    digest = hashlib.sha256()
+    for module in (__file__, corp_actions.__file__):
+        digest.update(Path(module).read_text(encoding="utf-8").encode())
     for folder in ("krx", "dart"):
         for path in sorted((common.RAW_DIR / folder).rglob("*.json.gz")):
             digest.update(f"{path.relative_to(common.RAW_DIR).as_posix()}:{path.stat().st_size}".encode())
@@ -227,7 +258,7 @@ def build(workers: int | None = None) -> None:
         info = pool.submit(krx.load_info)
         raw = pd.concat(pool.map(read_prices, years), ignore_index=True)
         accounts, info = accounts.result(), info.result()
-    prices = add_security_type(adjust_prices(raw), info)
+    prices = add_security_type(adjust_prices(raw, corp_actions.dart_lookup), info)
     balance, flows = build_fundamentals(accounts)
     df = attach_fundamentals(prices, balance, flows, dart.corp_codes())
     df = df[["date", "code", *FIELDS, *ENGINE_FIELDS]].sort_values(["date", "code"])

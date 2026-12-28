@@ -60,3 +60,20 @@ def test_batches_by_100_and_uses_cache(tmp_path, monkeypatch):
     assert sorted(sizes) == [50, 100, 100]
     dart.fetch_accounts(corps + ["99999999"], 2017, "FY")
     assert len(sizes) == 6
+
+
+def test_disclosures_fetch_only_missing_corps(tmp_path, monkeypatch):
+    monkeypatch.setattr(common, "RAW_DIR", tmp_path)
+    asked = []
+
+    def fake_call_list(endpoint, corp_code, end_de, **params):
+        assert end_de == "20241231"
+        asked.append(corp_code)
+        if endpoint != "crDecsn.json":
+            return []
+        return [{"rcept_no": "20180321000449"}, {"rcept_no": "20250102000001"}]
+
+    monkeypatch.setattr(dart, "call_list", fake_call_list)
+    assert dart.fetch_disclosures({"A"}) == {"A": {"crDecsn": [{"rcept_no": "20180321000449"}]}}
+    dart.fetch_disclosures({"A", "B"})
+    assert asked == ["A"] * 4 + ["B"] * 4
