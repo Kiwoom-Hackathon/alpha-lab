@@ -1,0 +1,28 @@
+import numpy as np
+import pytest
+from expr import evaluate_expression, normalize_expression, lookback
+
+
+def test_scores(market,eligible,strategy_payload):
+    def run(text):
+        return evaluate_expression(text,market,eligible).alpha_score
+    assert run(strategy_payload['expression']).iloc[2:4].tolist()==pytest.approx([.1,-.05])
+    assert np.isnan(run("delay(close,1)").iloc[-1])
+    assert normalize_expression("close / 2")==normalize_expression("div(close,2)")
+    assert lookback("delay(ts_mean(close,20),1)")==20
+    assert run("div(close,0)").isna().all()
+    assert run("where(gt(delay(close,1),110),close,0)").iloc[2:4].tolist()==[0,190]
+    assert np.isnan(run("where(gt(delay(close,1),110),close,0)")[0])
+    eligible.iloc[1]=False
+    assert run("rank(close)")[0]==.5 and run("rank(close)")[3]==1
+    assert run("delay(close,1)")[3]==200
+    assert np.isnan(run("delay(rank(close),1)")[3])
+
+
+@pytest.mark.parametrize("text,value", [
+ ("add(close,2)",112),("sub(close,2)",108),("mul(close,2)",220),("abs(neg(close))",110),
+ ("log(close)",np.log(110)),("ts_mean(close,2)",105),("ts_max(close,2)",110),
+ ("ts_min(close,2)",100),("ts_std(close,2)",5),("ts_rank(close,2)",1),
+ ("ts_corr(close,close,2)",1),("zscore(close)",-1),("where(lt(close,120),1,0)",1)])
+def test_math(market,eligible,text,value):
+    assert evaluate_expression(text,market,eligible).alpha_score[2]==pytest.approx(value)
