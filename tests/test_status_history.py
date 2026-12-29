@@ -1,0 +1,161 @@
+import pandas as pd
+import pytest
+
+from data import common, dart, status_history as sh
+
+DAYS = pd.bdate_range("2014-01-02", periods=40)
+
+
+def prices(code="000001", market="KOSPI", stopped=(), last=None, managed=pd.NA):
+    days = DAYS[: last if last is not None else len(DAYS)]
+    return pd.DataFrame({
+        "date": days, "code": code, "isu_cd": code, "market": market,
+        "is_managed": pd.array([managed] * len(days), dtype="boolean"),
+        "traded": [i not in stopped for i in range(len(days))],
+    })
+
+
+def kind(*rows):
+    frame = pd.DataFrame(rows, columns=["time", "isu_cd", "title"])
+    frame["time"] = pd.to_datetime(frame["time"])
+    frame["kind"] = frame["title"].map(sh._kind_of)
+    return frame
+
+
+def filings(*rows):
+    frame = pd.DataFrame(rows, columns=["time", "isu_cd", "title"])
+    frame["time"] = pd.to_datetime(frame["time"])
+    return frame
+
+
+def flagged(out, column, code="000001"):
+    part = out[out["code"] == code].reset_index(drop=True)
+    return part.index[part[column].fillna(False).astype(bool)].tolist()
+
+
+OTHER = prices("999999")  # 마지막 거래일까지 시세가 있는 종목
+
+
+def test_managed_runs_from_next_trading_day_until_release():
+    out = sh.build(prices(), kind(
+        (DAYS[3] + pd.Timedelta("18:22:00"), "000001", "관리종목지정"),
+        (DAYS[5], "000001", "관리종목지정사유변경"),
+        (DAYS[6], "000001", "관리종목지정사유일부해제(자본잠식)"),
+        (DAYS[8], "000001", "관리종목지정해제"),
+    ), filings())
+    assert flagged(out, "is_managed") == [4, 5, 6, 7, 8]
+    assert out["is_managed"].notna().all()
+
+
+def test_managed_titles_that_are_not_a_release_or_common_stock():
+    found = sh.managed_intervals(kind(
+        ("2013-03-29", "000001", "관리종목지정(매매거래정지 및 정지해제)"),
+        ("2013-03-29", "000002", "관리종목지정(녹십자홀딩스2우선주)"),
+        ("2013-03-29", "000003", "ETF 관리종목 지정"),
+        ("2013-03-29", "000004", "관리종목지정해제"),
+    ))
+    assert found == [("000001", pd.Timestamp("2013-03-29"), None)]
+
+
+@pytest.mark.parametrize("title,expected", [
+    ("[정정]상장폐지[정]", "delisted"),
+    ("상장폐지기준 적용 유예", "managed"),
+    ("매매거래정지및정지해제(관리종목지정)", "halt"),
+    ("관리종목지정(매매거래정지 및 정지해제)", "managed"),
+    ("기업설명회", None),
+])
+def test_kind_ignores_reason_and_correction_mark(title, expected):
+    assert sh._kind_of(title) == expected
+
+
+def test_kosdaq_keeps_krx_flag_and_unknown():
+    frame = pd.concat([prices("000001", "KOSDAQ", managed=True), prices("000002", "KOSDAQ")])
+    out = sh.build(frame, kind(), filings())
+    assert out.loc[out.code == "000001", "is_managed"].all()
+    assert out.loc[out.code == "000002", "is_managed"].isna().all()
+
+
+def test_halt_needs_a_filing_or_a_long_gap():
+    short = prices("000001", stopped=(5, 6))
+    filed = prices("000002", stopped=(5, 6, 20))
+    late = prices("000003", stopped=(5, 6, 7))
+    long = prices("000004", stopped=range(5, 18))
+    before = prices("000005", stopped=(0, 1))
+    preferred = prices("000006", stopped=(5, 6))
+    title = "매매거래정지 및 정지해제(중요내용공시)"
+    out = sh.build(pd.concat([short, filed, late, long, before, preferred]), kind(
+        (DAYS[4], "000002", title), (DAYS[6], "000003", title), ("2013-12-20", "000005", title),
+        (DAYS[4], "000006", "매매거래정지 및 정지해제(가나다1우선주)"),
+    ), filings())
+    assert flagged(out, "halted", "000001") == []
+    assert flagged(out, "halted", "000002") == [5, 6]
+    assert flagged(out, "halted", "000003") == [6, 7]  # 공시 전날은 소급하지 않는다
+    assert flagged(out, "halted", "000004") == [15, 16, 17]  # 길어질 것을 미리 알지 못한다
+    assert flagged(out, "halted", "000005") == [0, 1]
+    assert flagged(out, "halted", "000006") == []
+
+
+def test_kospi_liquidation_is_the_final_trading_after_delisting_filing():
+    ended = prices("000001", stopped=(10, 11, 12), last=20)
+    merged = prices("000002", stopped=(10, 11), last=12)
+    out = sh.build(pd.concat([ended, merged, OTHER]), kind(
+        (DAYS[11], "000001", "상장폐지"), (DAYS[9], "000002", "상장폐지"),
+        (DAYS[9], "999999", "상장폐지(가나다1우선주)"),
+    ), filings())
+    assert flagged(out, "liquidating") == list(range(13, 20))
+    assert flagged(out, "liquidating", "000002") == []
+    assert flagged(out, "liquidating", "999999") == []
+
+
+def test_kosdaq_liquidation_stops_when_suspended():
+    frame = pd.concat([prices("000001", "KOSDAQ", stopped=range(5, 10)),
+                       prices("000002", "KOSDAQ", stopped=(*range(5, 10), *range(13, 40)))])
+    opened = "주권매매거래정지해제              (상장폐지에 따른 정리매매 개시)"
+    out = sh.build(frame, kind(), filings(
+        (DAYS[9], "000001", opened), (DAYS[9], "000002", opened),
+        (DAYS[12], "000002", "기타시장안내(정리매매 보류 관련)"),
+    ))
+    assert flagged(out, "liquidating") == list(range(10, 17))
+    assert flagged(out, "liquidating", "000002") == [10, 11, 12]
+
+
+def write_xls(path, rows):
+    cells = lambda row: "".join(f"<td>{c}</td>" for c in row)
+    path.write_bytes(("<table>" + "".join(f"<tr>{cells(r)}</tr>" for r in rows) + "</table>").encode("cp949"))
+
+
+def test_read_kind_merges_pages_and_reports_gaps(tmp_path):
+    row = lambda no, filer=sh.KOSPI_FILER: (no, "2016-08-31 18:22", "한진해운", "117930", "관리종목지정", filer)
+    write_xls(tmp_path / "a.xls", [("번호", "시간", "회사명", "종목코드", "공시제목", "제출인"), row(3), row(2)])
+    write_xls(tmp_path / "mixed.xls", [row(9), row(8, sh.KOSDAQ_FILER)])
+    found = sh.read_kind(tmp_path)
+    assert found["no"].tolist() == [3, 2] and found["isu_cd"].eq("117930").all()
+    assert "managed 2016: 1건 누락" in sh.missing_kind(found)
+    assert "managed 2015: 파일 없음" in sh.missing_kind(found)
+    write_xls(tmp_path / "b.xls", [row(1), row(2)])
+    assert not [p for p in sh.missing_kind(sh.read_kind(tmp_path)) if p.startswith("managed 2016")]
+    (tmp_path / "c.xls").write_bytes(b"<html></html>")
+    with pytest.raises(ValueError):
+        sh.read_kind(tmp_path)
+
+
+def test_collect_dart_keeps_kosdaq_and_rejects_partial(tmp_path, monkeypatch):
+    monkeypatch.setattr(common, "RAW_DIR", tmp_path)
+
+    def reply(total):
+        def call(endpoint, **params):
+            number = f"{params['bgn_de']}{params['page_no']}"
+            rows = [{"rcept_no": number + n, "flr_nm": f, "stock_code": "", "corp_code": "C",
+                     "rcept_dt": params["bgn_de"], "report_nm": "주권매매거래정지"}
+                    for n, f in (("a", sh.KOSDAQ_FILER), ("b", sh.KOSPI_FILER))]
+            body = {"status": "000", "total_page": 2, "total_count": total, "list": rows}
+            return type("Response", (), {"json": lambda self: body})()
+        return call
+
+    monkeypatch.setattr(dart, "call", reply(4))
+    rows = sh.collect_dart()
+    assert len(rows) == 48 * 2 and common.load_json(sh._dart_path()) == rows
+    assert sh.dart_frame(rows, {"000001": "C"})["isu_cd"].eq("000001").all()
+    monkeypatch.setattr(dart, "call", reply(5))
+    with pytest.raises(common.ApiError):
+        sh.collect_dart()
