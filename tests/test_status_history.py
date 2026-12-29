@@ -107,6 +107,34 @@ def test_kospi_liquidation_is_the_final_trading_after_delisting_filing():
     assert flagged(out, "liquidating", "999999") == []
 
 
+def test_kospi_liquidation_does_not_need_to_know_the_end():
+    out = sh.build(prices(), kind((DAYS[9], "000001", "상장폐지")), filings())
+    assert flagged(out, "liquidating") == list(range(10, 17))
+
+
+def test_later_data_never_changes_earlier_flags():
+    frame = pd.concat([
+        prices("000001", stopped=(10, 11, 14), last=22), prices("000002", stopped=range(5, 25)),
+        prices("000003", "KOSDAQ", stopped=(*range(5, 10), 12, *range(15, 40)), managed=False),
+        prices("000004", stopped=(3, 4)),
+    ])
+    notices = kind(
+        (DAYS[4], "000001", "관리종목지정"), (DAYS[11], "000001", "상장폐지"),
+        (DAYS[8], "000002", "매매거래정지 및 정지해제(중요내용공시)"),
+        (DAYS[6], "000004", "관리종목지정"), (DAYS[20], "000004", "관리종목지정해제"),
+    )
+    kosdaq = filings(
+        (DAYS[5], "000003", "주권매매거래정지"), (DAYS[9], "000003", "정리매매 개시"),
+        (DAYS[14], "000003", "기타시장안내(정리매매 보류 관련)"),
+    )
+    full = sh.build(frame, notices, kosdaq).set_index(["date", "code"])
+    assert full[sh.FLAGS].any().all()
+    for day in DAYS:
+        known = sh.build(frame[frame["date"] <= day], notices[notices["time"] <= day],
+                         kosdaq[kosdaq["time"] <= day]).set_index(["date", "code"])
+        pd.testing.assert_frame_equal(known, full.loc[known.index])
+
+
 def test_kosdaq_liquidation_stops_when_suspended():
     frame = pd.concat([prices("000001", "KOSDAQ", stopped=range(5, 10)),
                        prices("000002", "KOSDAQ", stopped=(*range(5, 10), *range(13, 40)))])

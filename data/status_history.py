@@ -32,7 +32,6 @@ LIQUIDATION_STOP = re.compile(r"보류|주권매매거래정지(?!해제|기간)
 FILING_LEAD = 5       # 정지 공시가 무거래보다 먼저 나올 수 있는 거래일 수
 LONG_NO_TRADE = 10    # 공시가 없어도 이 거래일을 넘겨 거래가 없으면 정지로 본다
 LIQUIDATION_DAYS = 7
-MAX_FINAL_DAYS = 15   # 상장폐지 공시 뒤 이보다 오래 거래되면 그 종목의 폐지가 아니다
 
 
 # ---------- 원본 ----------
@@ -224,15 +223,14 @@ def _halted(df, day, days, traded, kind, dart_filings) -> np.ndarray:
 
 def _liquidating(rows_of, day, days, traded, kind, dart_filings) -> np.ndarray:
     out = np.zeros(len(day), dtype=bool)
-    # 코스피: 상장폐지 공시 뒤 거래가 다시 열리고 며칠 만에 시세가 끝나는 구간
-    for row in kind[kind["kind"] == "delisted"].itertuples():
+    # 코스피: 상장폐지 공시 다음 거래일부터 거래된 7일. 시세가 나중에 끝났는지는 보지 않는다.
+    delisted = kind[(kind["kind"] == "delisted") & ~kind["title"].str.contains(OTHER_SECURITY)]
+    for row in delisted.itertuples():
         rows = rows_of.get(row.isu_cd)
-        if rows is None or day[rows[-1]] == len(days) - 1:
+        if rows is None:
             continue
-        rows = rows[day[rows] >= days.searchsorted(row.time.normalize(), side="right")]
-        final = rows[traded[rows]]
-        if 0 < len(final) <= MAX_FINAL_DAYS:
-            out[rows[rows >= final[0]]] = True
+        after = day[rows] >= days.searchsorted(row.time.normalize(), side="right")
+        out[rows[after & traded[rows]][:LIQUIDATION_DAYS]] = True
 
     # 코스닥: 개시·재개 공시 다음 거래일부터 7거래일. 보류되거나 다시 정지되면 거기까지
     for code, group in dart_filings.groupby("isu_cd"):
@@ -245,8 +243,7 @@ def _liquidating(rows_of, day, days, traded, kind, dart_filings) -> np.ndarray:
             stop = min((s for s in stops if s > start), default=len(days))
             inside = rows[(day[rows] > start) & (day[rows] <= stop) & traded[rows]]
             if len(inside) and day[inside[0]] - start <= 10:
-                span = inside[:LIQUIDATION_DAYS]
-                out[rows[(rows >= span[0]) & (rows <= span[-1])]] = True
+                out[inside[:LIQUIDATION_DAYS]] = True
     return out
 
 
