@@ -25,6 +25,7 @@ const python =
     : join(".venv", "bin", "python");
 const server = spawn(python, ["-c", serve, dir, String(port)], {
   stdio: "inherit",
+  env: { ...process.env, ALPHA_DATA_MODE: "off" },
 });
 let browser;
 try {
@@ -48,6 +49,11 @@ try {
   await page.screenshot({ path: join(tmpdir(), "alpha-home.png") });
   await click("데이터 준비");
   await page.getByText("KRX 일별 시세").waitFor();
+  await page.getByText("데이터 모드 설정 오류", { exact: false }).waitFor();
+  assert.equal(
+    await page.getByText("로컬 전용 모드입니다.", { exact: false }).count(),
+    0,
+  );
   assert.equal(await page.locator("input").count(), 0);
   await page.setViewportSize({ width: 390, height: 844 });
   assert(

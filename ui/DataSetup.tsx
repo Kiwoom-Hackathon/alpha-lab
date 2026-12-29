@@ -24,7 +24,8 @@ export function DataSetup({
   job: ImportState;
   ready: boolean;
 }) {
-  const localOnly = job.mode !== "auto";
+  const localOnly = job.mode === "local";
+  const auto = job.mode === "auto";
   const running = job.status === "running";
   const current = steps.findIndex(([key]) => key === job.stage);
   return (
@@ -34,13 +35,17 @@ export function DataSetup({
         <p>
           {localOnly
             ? "로컬 전용 모드입니다. KRX·DART API를 호출하지 않습니다."
-            : "로컬 데이터를 먼저 확인하고, 유효한 데이터가 없을 때만 설정된 키로 수집합니다."}
+            : auto
+              ? "로컬 데이터를 먼저 확인하고, 유효한 데이터가 없을 때만 설정된 키로 수집합니다."
+              : job.mode === undefined
+                ? "설정을 확인하고 있습니다."
+                : "데이터 모드 설정 오류로 자동 수집을 중지했습니다."}
         </p>
         <div className="config">
           <KeyRound size={17} />
           API 키 <span className="grow" />
           <span className={job.configured ? "tag PASS" : "tag"}>
-            {localOnly || job.source === "local"
+            {!auto || job.source === "local"
               ? "사용 안 함"
               : job.configured
                 ? "설정됨"
@@ -53,7 +58,7 @@ export function DataSetup({
             재시작하세요. 전처리 버전과 연도별 파일을 확인합니다.
           </p>
         )}
-        {!localOnly && !job.configured && !ready && (
+        {auto && !job.configured && !ready && (
           <>
             <p>
               직접 수집하려면 프로젝트 루트의 <code>.env</code>에 두 키를
