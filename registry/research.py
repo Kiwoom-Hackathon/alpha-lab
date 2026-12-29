@@ -25,6 +25,11 @@ def load_policy():
     return json.loads(POLICY_PATH.read_text(encoding="utf-8"))
 
 
+def start_offsets(rebalance_days, splits):
+    """재평가 주기를 균등하게 나눈 시작일. 소수는 버리고 겹치는 날은 한 번만 쓴다."""
+    return tuple(sorted({i * rebalance_days // splits for i in range(splits)}))
+
+
 def research_version():
     """Fingerprint the status file separately from the mandatory prep cache check."""
     version = prep.data_version()
@@ -85,7 +90,7 @@ def read_market(period, demo):
 
 def evaluate(spec, period, demo, pool, *, artifacts=None):
     settings = load_policy()
-    offsets = tuple(x for x in settings["offsets"] if x < spec.rebalance_days)
+    offsets = start_offsets(spec.rebalance_days, settings["start_splits"])
     cfg = BacktestConfig(
         period, settings["initial_cash"], 1.5, offsets, "mock", "hold", settings["seed"]
     )

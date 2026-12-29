@@ -1,1 +1,1 @@
-{"version":"1","initial_cash":100000000,"offsets":[0,1],"seed":42,"lags":5,"repeats":1000}
+{"version":"2","initial_cash":100000000,"start_splits":4,"seed":42,"lags":5,"repeats":1000}
