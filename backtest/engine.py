@@ -10,7 +10,7 @@ from .metrics import summarize, trade_dependence
 
 PERIODS = {"IS": ("2015-01-01", "2021-12-31"), "Test": ("2022-01-01", "2024-12-31")}
 COSTS = {"mock": (0.0035, 0.0005), "live": (0.00015, 0.0005), "stress": (0.0035, 0.005)}
-ENGINE = "1"
+ENGINE = "2"
 
 
 def eligible_mask(market, universe, status_history=None):
@@ -94,6 +94,8 @@ def run_backtest(spec, market, scores, eligible, config, *, offset=None):
     target, signal = None, None
     warnings, orders, positions, daily = set(), [], [], []
     notices = set()
+    written_off = set()
+    recoveries = market.attrs.get("recoveries", {})
     if m.reindex(columns=["halted", "liquidating", "is_managed"]).isna().any().any():
         warnings.add("거래정지·정리매매·관리종목 이력 미확인")
     for i, (date, rows) in enumerate(days):
@@ -106,12 +108,27 @@ def run_backtest(spec, market, scores, eligible, config, *, offset=None):
                 code.split("_")[0]
                 for code in table.index[table.adj_unverified.fillna(False)]
             }
+        released = 0
+        if target is not None:
+            released = len(written_off)
+            written_off.clear()
         for c in list(held):
+            if c not in table.index:
+                # The old internal code ended. Never join a replacement code or fake a sale.
+                recovery = recoveries.get(date, {}).get(c)
+                quantity = held.pop(c)
+                pending.discard(c)
+                if recovery is not None and c in marks:
+                    cash += quantity * marks[c] * (1 + recovery)
+                    treatment = "확인 회수액 반영"
+                else:
+                    treatment = "전액 손실"
+                notices.add(f"{date:%Y-%m-%d} {c} 이력 단절 · {treatment}")
+                marks.pop(c, None)
+                written_off.add(c)
+                continue
             if c.split("_")[0] in unverified:
                 warnings.add("확인되지 않은 권리 조정")
-            if c not in table.index:
-                warnings.add("보유 종목 가격 또는 상장 이력 누락")
-                continue
             ratio = table.at[c, "factor"]
             if pd.isna(ratio) or not np.isfinite(ratio) or ratio <= 0:
                 warnings.add("확인되지 않은 권리 조정")
@@ -218,6 +235,7 @@ def run_backtest(spec, market, scores, eligible, config, *, offset=None):
                 benchmark,
                 net - benchmark,
                 turnover / prior,
+                released,
             )
         )
         prior = nav
@@ -235,12 +253,13 @@ def run_backtest(spec, market, scores, eligible, config, *, offset=None):
                 config.target_count,
                 config.buffer_ratio,
             )
+            # Vacated slots are replaced at this rebalance, not on the loss day.
             signal = date
     if not daily:
         raise ValueError("시작일 이후 시세 없음")
     d = pd.DataFrame(
         daily,
-        columns="date cash holdings_value nav gross_ret net_ret benchmark_ret excess_ret turnover".split(),
+        columns="date cash holdings_value nav gross_ret net_ret benchmark_ret excess_ret turnover released".split(),
     )
     o = pd.DataFrame(
         orders,

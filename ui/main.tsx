@@ -237,9 +237,9 @@ function Details({ run, other }: { run: Run; other?: Run }) {
           {points.length ? points[0].date + " – " + points.at(-1)?.date : "IS"}
         </small>
       </section>
-      {m.random_missing > 0 && (
+      {m.random_affected > 0 && !m.random_missing && (
         <p className={checks?.random_percentile?.status === "INCOMPLETE" ? "warn" : ""}>
-          무작위 비교군 {m.random_total}회 중 {m.random_missing}회 자료 누락 · 백분위 범위 {pct(m.random_lower)} ~ {pct(m.random_upper)}
+          무작위 비교군 {m.random_total}회 중 {m.random_affected}회 손익 차이 · 가격 유지 {pct(m.random_lower)} · 전액 손실 {pct(m.random_upper)}
         </p>
       )}
       {m.warnings?.map((s: string) => (

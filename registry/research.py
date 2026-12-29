@@ -27,12 +27,15 @@ def load_policy():
 
 def research_version():
     """Fingerprint the status file separately from the mandatory prep cache check."""
-    history = prep.OUT_DIR / "status.parquet"
     version = prep.data_version()
-    if history.exists():
-        with history.open("rb") as handle:
-            checksum = hashlib.file_digest(handle, "sha256").hexdigest()
-        version = hashlib.sha256((version + checksum).encode()).hexdigest()[:12]
+    for name in ("status.parquet", "recoveries.parquet"):
+        history = prep.OUT_DIR / name
+        if history.exists():
+            with history.open("rb") as handle:
+                checksum = hashlib.file_digest(handle, "sha256").hexdigest()
+            version = hashlib.sha256((version + name + checksum).encode()).hexdigest()[
+                :12
+            ]
     return version
 
 
@@ -47,8 +50,23 @@ def read_market(period, demo):
     ):
         raise ValueError("원본 데이터와 전처리 버전을 확인하세요")
     history = prep.OUT_DIR / "status.parquet"
+    recovery_file = prep.OUT_DIR / "recoveries.parquet"
+    frame.attrs["data_version"] = research_version()
+    if recovery_file.exists():
+        from data.market import validate_market
+
+        payments = pd.read_parquet(
+            recovery_file, filters=[("date", "<=", pd.Timestamp(end))]
+        )
+        validate_market(payments)
+        rates = payments["recovery_return"]
+        if rates.isna().any() or not np.isfinite(rates).all() or (rates < -1).any():
+            raise ValueError("회수 수익률을 확인하세요")
+        frame.attrs["recoveries"] = {
+            date: dict(zip(rows.code, rows.recovery_return))
+            for date, rows in payments.groupby("date")
+        }
     if history.exists():
-        frame.attrs["data_version"] = research_version()
         status = pd.read_parquet(history, filters=[("date", "<=", pd.Timestamp(end))])
         book = status.set_index(["date", "code"]).reindex(
             pd.MultiIndex.from_frame(frame[["date", "code"]])
@@ -160,6 +178,8 @@ def evaluate(spec, period, demo, pool, *, artifacts=None):
         ],
         axis=0,
     )
+    if not np.isfinite(controls).all():
+        warnings.append("무작위 비교군 시세 또는 후보 부족")
     summary.update(diagnostics(frame, scores, excess))
     sensitivity = {}
     for expression in adjacent_windows(spec.expression):

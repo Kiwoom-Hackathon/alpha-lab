@@ -18,6 +18,7 @@ import pyarrow.parquet as pq
 
 from contracts import parse_spec
 from expr import normalize_expression
+from backtest.engine import ENGINE
 from .gates import CRITERIA, compare_pool, evaluate_is
 from .research import load_policy, research_version
 
@@ -270,7 +271,7 @@ def recheck(result, pool, spec):
         or result["policy"] != load_policy()
         or result["data_version"] != research_version()
         or result["criteria_version"] != CRITERIA
-        or result["engine_version"] != "1",
+        or result["engine_version"] != ENGINE,
         "다시 판정해야 하는 IS 결과입니다",
     )
     for item in pool["items"]:

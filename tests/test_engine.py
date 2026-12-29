@@ -75,11 +75,19 @@ def test_split_and_market_filters(strategy_payload):
     m.loc[affected, "code"] = code + "_2"
     scores.loc[affected, "code"] = code + "_2"
     missing = run_backtest(spec, m, scores, mask, cfg)
-    assert {
-        "확인되지 않은 권리 조정",
-        "보유 종목 가격 또는 상장 이력 누락",
-        "종가 누락",
-    } <= set(missing.warnings)
+    assert not missing.warnings
+    assert sum("전액 손실" in n for n in missing.notices) == 1
+    prior = original.positions.query("code == @code and date < '2015-01-05'").iloc[-1]
+    m.attrs["recoveries"] = {pd.Timestamp("2015-01-05"): {code: -0.6}}
+    recovered = run_backtest(spec, m, scores, mask, cfg)
+    assert recovered.daily.nav.iloc[-1] - missing.daily.nav.iloc[-1] == pytest.approx(
+        prior.value * 0.4
+    )
+    m.loc[affected, "code"] = code
+    scores.loc[affected, "code"] = code
+    m.loc[affected, "raw_close"] = float("nan")
+    invalid = run_backtest(spec, m, scores, mask, cfg)
+    assert {"종가 누락", "확인되지 않은 권리 조정"} <= set(invalid.warnings)
     m["value"] = 1e9
     assert eligible_mask(m, "all").iloc[-1]
     m["value"] -= 1
@@ -114,6 +122,6 @@ def test_is_with_delisted_random_member(monkeypatch, strategy_payload):
     )
     json.dumps(result, allow_nan=False)
     assert len(result["annual"]) == 7
-    assert 0 < result["metrics"]["random_missing"] < 1000
-    assert result["checks"]["random_percentile"]["status"] == "INCOMPLETE"
-    assert result["status"] == "INCOMPLETE"
+    assert result["metrics"]["random_missing"] == 0
+    assert 500 < result["metrics"]["random_affected"] <= 1000
+    assert result["checks"]["random_percentile"]["status"] == "PASS"

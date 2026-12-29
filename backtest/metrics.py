@@ -40,47 +40,67 @@ def random_controls(market, eligible, run, repeats, seed):
     orders = run.orders.query("filled_qty > 0")
     events = {day: trades for day, trades in orders.groupby("trade_date")}
     picks = np.empty((repeats, 0), dtype=int)
-    wealth = np.ones(repeats)
+    # Rows A and B share draws, exits and costs. Frozen slots cannot lose twice.
+    wealth = np.ones((2, repeats))
+    frozen = np.zeros_like(picks, dtype=bool)
     daily = run.daily
     returns = prices.reindex(daily.date).to_numpy(float)
+    absent = candidates.reindex(daily.date).isna().to_numpy()
+    recoveries = market.attrs.get("recoveries", {})
     for i, row in enumerate(daily.itertuples()):
         trades = events.get(row.date)
-        if trades is not None:
-            buys = int((trades.side == "buy").sum())
-            sells = len(trades) - buys
-            if sells:
-                picks = rng.permuted(picks, axis=1)[:, sells:]
-            if buys:
-                pool = np.flatnonzero(
-                    candidates.loc[trades.signal_date.max()].eq(True).to_numpy()
-                )
-                if len(pool) < picks.shape[1] + buys:
-                    return np.full(repeats, np.nan)
-                for _ in range(buys):
-                    draw = rng.choice(pool, repeats)
+        buys = int((trades.side == "buy").sum()) if trades is not None else 0
+        sells = (len(trades) - buys if trades is not None else 0) + getattr(
+            row, "released", 0
+        )
+        if sells:
+            order = rng.permuted(
+                np.broadcast_to(np.arange(picks.shape[1]), picks.shape), axis=1
+            )[:, sells:]
+            picks = np.take_along_axis(picks, order, axis=1)
+            frozen = np.take_along_axis(frozen, order, axis=1)
+        if buys:
+            pool = np.flatnonzero(
+                candidates.loc[trades.signal_date.max()].eq(True).to_numpy()
+            )
+            if len(pool) < picks.shape[1] + buys:
+                return np.full_like(wealth, np.nan)
+            for _ in range(buys):
+                draw = rng.choice(pool, repeats)
+                duplicate = (draw[:, None] == picks).any(axis=1)
+                while duplicate.any():
+                    draw[duplicate] = rng.choice(pool, int(duplicate.sum()))
                     duplicate = (draw[:, None] == picks).any(axis=1)
-                    while duplicate.any():
-                        draw[duplicate] = rng.choice(pool, int(duplicate.sum()))
-                        duplicate = (draw[:, None] == picks).any(axis=1)
-                    picks = np.column_stack((picks, draw))
+                picks = np.column_stack((picks, draw))
+            frozen = np.pad(frozen, ((0, 0), (0, buys)))
         if picks.size:
-            basket = returns[i, picks]
-            # Keep drawing on the original paths. Never replace delisted names with survivors.
-            basket[~np.isfinite(basket)] = np.nan
-            wealth *= 1 + basket.mean(axis=1) - (row.gross_ret - row.net_ret)
+            broken = absent[i, picks] & ~frozen
+            frozen |= broken
+            basket = np.where(frozen, 0.0, returns[i, picks])
+            for code, recovery in recoveries.get(row.date, {}).items():
+                if code in prices.columns:
+                    known = broken & (picks == prices.columns.get_loc(code))
+                    basket[known] = recovery
+                    broken[known] = False
+            base = 1 + basket.mean(axis=1) - (row.gross_ret - row.net_ret)
+            wealth[0] *= np.maximum(base, 0)
+            wealth[1] *= np.maximum(base - broken.mean(axis=1), 0)
     return wealth - 1
 
 
 def control_bounds(controls, net_return):
-    """Bound the win fraction over all draws, including unpriced paths."""
-    valid = np.isfinite(controls)
-    wins = int((valid & (controls < net_return)).sum())
+    """Compare against price retention (A) and total loss (B), never drop draws."""
+    retained, lost = controls
+    n = len(retained)
+    valid = np.isfinite(retained) & np.isfinite(lost)
     missing = int((~valid).sum())
-    n = len(controls)
+    a = int((valid & (retained < net_return)).sum()) / n
+    b = int((valid & (lost < net_return)).sum()) / n
     return dict(
-        random_percentile=None if missing else wins / n,
-        random_lower=wins / n,
-        random_upper=(wins + missing) / n,
+        random_percentile=a if not missing and a == b else None,
+        random_lower=a,
+        random_upper=b,
+        random_affected=int((valid & (retained != lost)).sum()),
         random_missing=missing,
         random_total=n,
     )

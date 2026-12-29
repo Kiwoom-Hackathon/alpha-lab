@@ -45,3 +45,26 @@ def test_kospi_without_history(monkeypatch, strategy_payload):
         parse_spec(dict(strategy_payload, universe="kospi")), "IS", False, {}
     )
     assert result["status"] == "INCOMPLETE" and "status.parquet" in result["message"]
+
+
+def test_recovery_inputs_versioned_and_period_limited(tmp_path, monkeypatch):
+    monkeypatch.setattr(prep, "OUT_DIR", tmp_path)
+    market = pd.DataFrame()
+    market.attrs["data_version"] = prep.data_version()
+    monkeypatch.setattr(research, "load_market", lambda *args: market.copy())
+    path = tmp_path / "recoveries.parquet"
+    payments = pd.DataFrame(
+        dict(
+            date=pd.to_datetime(["2015-01-05", "2022-01-03"]),
+            code=["000001", "000002"],
+            recovery_return=[-0.4, -0.8],
+        )
+    )
+    payments.to_parquet(path)
+    frame = research.read_market("IS", False)
+    assert frame.attrs["recoveries"] == {pd.Timestamp("2015-01-05"): {"000001": -0.4}}
+    assert frame.attrs["data_version"] != market.attrs["data_version"]
+    payments.loc[0, "recovery_return"] = -1.1
+    payments.to_parquet(path)
+    with pytest.raises(ValueError, match="회수"):
+        research.read_market("IS", False)
