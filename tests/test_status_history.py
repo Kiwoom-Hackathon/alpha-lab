@@ -15,10 +15,10 @@ def prices(code="000001", market="KOSPI", stopped=(), last=None, managed=pd.NA):
     })
 
 
-def kind(*rows):
+def kind(*rows, market="KOSPI"):
     frame = pd.DataFrame(rows, columns=["time", "isu_cd", "title"])
     frame["time"] = pd.to_datetime(frame["time"])
-    frame["kind"] = frame["title"].map(sh._kind_of)
+    frame["kind"], frame["market"] = frame["title"].map(sh._kind_of), market
     return frame
 
 
@@ -53,6 +53,7 @@ def test_managed_titles_that_are_not_a_release_or_common_stock():
         ("2013-03-29", "000002", "관리종목지정(녹십자홀딩스2우선주)"),
         ("2013-03-29", "000003", "ETF 관리종목 지정"),
         ("2013-03-29", "000004", "관리종목지정해제"),
+        ("2013-03-29", "000005", "관리종목지정(종류주식의 거래량 요건 미달)"),
     ))
     assert found == [("000001", pd.Timestamp("2013-03-29"), None)]
 
@@ -98,6 +99,38 @@ def test_halt_needs_a_filing_or_a_long_gap():
     assert flagged(out, "halted", "000004") == [15, 16, 17]  # 길어질 것을 미리 알지 못한다
     assert flagged(out, "halted", "000005") == [0, 1]
     assert flagged(out, "halted", "000006") == []
+
+
+def test_kosdaq_filing_fills_days_hidden_by_other_section():
+    # 소속부가 투자주의환기종목으로 바뀌면 KRX 값은 False가 된다.
+    def run(krx, *rows):
+        frame = prices(market="KOSDAQ")
+        frame["is_managed"] = pd.array([i in krx for i in range(40)], dtype="boolean")
+        out = sh.build(frame, kind(*((DAYS[i], "000001", title) for i, title in rows), market="KOSDAQ"), filings())
+        return flagged(out, "is_managed")
+    designated, released = (3, "관리종목지정"), (20, "관리종목 해제")
+    assert run(range(4, 10), designated, released) == list(range(4, 21))
+    # 시세 첫날 이미 관리종목이면 지정 공시가 없어도 해제될 때까지 이어진다.
+    assert run(range(0, 5), released) == list(range(0, 21))
+    # KRX가 관리종목이라고 한 날은 공시가 없어도 지우지 않는다.
+    assert run(range(4, 10)) == list(range(4, 10))
+
+
+def test_managed_does_not_carry_over_to_relisting():
+    frame = prices().drop(index=range(10, 20))
+    def run(day, *more):
+        return flagged(sh.build(pd.concat([frame, OTHER]), kind((DAYS[day], "000001", "관리종목지정"), *more), filings()),
+                       "is_managed")
+    assert run(5) == [6, 7, 8, 9]
+    assert run(9) == []  # 마지막 거래일에 나온 지정
+    assert run(22) == list(range(13, 30))  # 재상장 뒤의 지정 (행 번호는 빠진 10일만큼 앞)
+
+
+def test_filings_apply_only_to_their_market():
+    notice = (DAYS[3], "000001", "관리종목지정")
+    kosdaq = prices(market="KOSDAQ", managed=False)
+    assert flagged(sh.build(kosdaq, kind(notice), filings()), "is_managed") == []
+    assert flagged(sh.build(prices(), kind(notice, market="KOSDAQ"), filings()), "is_managed") == []
 
 
 @pytest.mark.parametrize("market,title,expected", [
@@ -192,11 +225,11 @@ def test_read_kind_merges_pages_and_reports_gaps(tmp_path):
     write_xls(tmp_path / "a.xls", [("번호", "시간", "회사명", "종목코드", "공시제목", "제출인"), row(3), row(2)])
     write_xls(tmp_path / "mixed.xls", [row(9), row(8, sh.KOSDAQ_FILER)])
     found = sh.read_kind(tmp_path)
-    assert found["no"].tolist() == [3, 2] and found["isu_cd"].eq("117930").all()
-    assert "managed 2016: 1건 누락" in sh.missing_kind(found)
-    assert "managed 2015: 파일 없음" in sh.missing_kind(found)
+    assert found["no"].tolist() == [2, 3] and found["isu_cd"].eq("117930").all()
+    assert "KOSPI managed 2016: 1건 누락" in sh.missing_kind(found)
+    assert "KOSPI managed 2015: 파일 없음" in sh.missing_kind(found)
     write_xls(tmp_path / "b.xls", [row(1), row(2)])
-    assert not [p for p in sh.missing_kind(sh.read_kind(tmp_path)) if p.startswith("managed 2016")]
+    assert not [p for p in sh.missing_kind(sh.read_kind(tmp_path)) if p.startswith("KOSPI managed 2016")]
     (tmp_path / "c.xls").write_bytes(b"<html></html>")
     with pytest.raises(ValueError):
         sh.read_kind(tmp_path)
@@ -226,23 +259,25 @@ def test_collect_dart_keeps_kosdaq_and_rejects_partial(tmp_path, monkeypatch):
 
 def test_main_keeps_old_result_when_kind_is_incomplete(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(common, "RAW_DIR", tmp_path)
-    monkeypatch.setattr(sh, "KIND_FROM", {"managed": 2024})
+    monkeypatch.setattr(sh, "KIND_FROM", {("KOSPI", "managed"): 2024, ("KOSDAQ", "managed"): 2024})
     monkeypatch.setattr(sh.prep, "load", lambda *args: prices())
     monkeypatch.setattr(dart, "corp_codes", dict)
-    folder = tmp_path / "status" / "kind"
+    folder, kosdaq = tmp_path / "status" / "kind", tmp_path / "status" / "kind_kosdaq"
     folder.mkdir(parents=True)
+    kosdaq.mkdir()
     common.save_json(sh._dart_path(), [
         {"stock_code": "000001", "corp_code": "C", "rcept_dt": "20140110", "report_nm": "주권매매거래정지"}])
-    row = lambda no: (no, "2024-03-04 18:22", "가나다", "000001", "관리종목지정", sh.KOSPI_FILER)
+    row = lambda no, filer=sh.KOSPI_FILER: (no, "2024-03-04 18:22", "가나다", "000001", "관리종목지정", filer)
     result = tmp_path / "status" / "status.csv"
     result.write_text("이전 결과", encoding="utf-8")
 
-    write_xls(folder / "a.xls", [row(3), row(1)])
+    write_xls(folder / "a.xls", [row(2), row(1)])
+    write_xls(kosdaq / "a.xls", [row(3, sh.KOSDAQ_FILER), row(1, sh.KOSDAQ_FILER)])
     with pytest.raises(ValueError):
         sh.main()
-    assert "managed 2024: 1건 누락" in capsys.readouterr().out
+    assert capsys.readouterr().out == "KIND 확인 필요: KOSDAQ managed 2024: 1건 누락\n"
     assert result.read_text(encoding="utf-8") == "이전 결과"
 
-    write_xls(folder / "b.xls", [row(2)])
+    write_xls(kosdaq / "b.xls", [row(2, sh.KOSDAQ_FILER)])
     assert sh.main() == result
     assert result.read_text(encoding="utf-8").startswith("date,code,is_managed,halted,liquidating")

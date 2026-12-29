@@ -1,6 +1,6 @@
 """날짜·종목별 관리종목, 거래정지, 정리매매 이력을 만든다.
 
-KIND 상세검색 엑셀(코스피)과 DART 시장조치 공시(코스닥)를 KRX 시세와 맞춰
+KIND 상세검색 엑셀과 DART 시장조치 공시(코스닥 거래정지·정리매매)를 KRX 시세와 맞춰
 data/raw/status/status.csv에 저장한다. 원본을 받는 방법은 docs/status-history.md에 있다.
 
 사용: python -m data.status_history --collect   (DART 공시도 새로 받는다)
@@ -21,11 +21,14 @@ from data import common, dart, prep
 
 FLAGS = ["is_managed", "halted", "liquidating"]
 KOSPI_FILER, KOSDAQ_FILER = "유가증권시장본부", "코스닥시장본부"
-# 종류별로 받아야 하는 첫 해. 2014년 전에 시작해 이어진 상태도 잡는다.
-KIND_FROM = {"managed": 2010, "delisted": 2014, "halt": 2013}
+KIND_SOURCES = {"KOSPI": ("kind", KOSPI_FILER), "KOSDAQ": ("kind_kosdaq", KOSDAQ_FILER)}
+# 시장·종류별로 받아야 하는 첫 해. 코스피는 2014년 전에 시작해 이어진 상태도 공시로 잡는다.
+# 코스닥은 시세 첫날의 KRX 소속부로 시작 상태를 안다.
+KIND_FROM = {("KOSPI", "managed"): 2010, ("KOSPI", "delisted"): 2014, ("KOSPI", "halt"): 2013,
+             ("KOSDAQ", "managed"): 2014}
 
 # 공시의 종목코드는 보통주로 나오지만 우선주나 ETF만 대상인 공시
-OTHER_SECURITY = re.compile(r"우선주|우B|\d우|우\)|신주인수권|ETF|ETN|ELW")
+OTHER_SECURITY = re.compile(r"우선주|종류주|우B|\d우|우\)|신주인수권|ETF|ETN|ELW")
 LIQUIDATION_OPEN = re.compile(r"정리매매.*(?:개시|재개)")
 LIQUIDATION_STOP = re.compile(r"보류|주권매매거래정지(?!해제|기간)")
 
@@ -73,8 +76,9 @@ def _kind_of(title: str) -> str | None:
     return "halt" if "정지" in title else None
 
 
-def read_kind(folder: Path) -> pd.DataFrame:
-    """KIND 엑셀(실제로는 HTML 표)을 모두 읽는다. 유가증권시장본부 공시만 쓴다."""
+def read_kind(folder: Path, market: str = "KOSPI") -> pd.DataFrame:
+    """KIND 엑셀(실제로는 HTML 표)을 모두 읽는다. 그 시장본부가 낸 공시만 쓴다."""
+    filer = KIND_SOURCES[market][1]
     frames = []
     for path in sorted(folder.glob("*.xls")):
         parser = _Rows()
@@ -83,28 +87,29 @@ def read_kind(folder: Path) -> pd.DataFrame:
         if not rows:
             raise ValueError(f"{path.name}: KIND 상세검색 결과가 아니다")
         # 다른 시장이 섞인 파일은 번호가 달라 누락 검사를 할 수 없다.
-        if {r[5] for r in rows} != {KOSPI_FILER}:
-            print("건너뜀 (유가증권 외 공시 포함):", path.name)
+        if {r[5] for r in rows} != {filer}:
+            print(f"건너뜀 ({filer} 외 공시 포함):", path.name)
             continue
         frames.append(pd.DataFrame(rows, columns=["no", "time", "name", "isu_cd", "title", "filer"]))
     if not frames:
         raise FileNotFoundError(f"{folder}에 KIND 엑셀이 없다. docs/status-history.md 참고")
     out = pd.concat(frames, ignore_index=True)
     out["no"], out["time"] = out["no"].astype(int), pd.to_datetime(out["time"])
-    out["kind"] = out["title"].map(_kind_of)
-    return out[out["time"].dt.date <= common.LAST_ALLOWED].drop_duplicates(ignore_index=True)
+    out["kind"], out["market"] = out["title"].map(_kind_of), market
+    out = out[out["time"].dt.date <= common.LAST_ALLOWED].drop_duplicates()
+    return out.sort_values(["time", "no"], ignore_index=True)  # 같은 시각이면 접수 순서
 
 
 def missing_kind(filings: pd.DataFrame) -> list[str]:
     """연도별 번호가 1부터 끝까지 있는지 본다. 1년 단위로 받은 파일을 전제로 한다."""
     problems = []
-    for kind, first in KIND_FROM.items():
-        part = filings[filings["kind"] == kind]
+    for (market, kind), first in KIND_FROM.items():
+        part = filings[(filings["market"] == market) & (filings["kind"] == kind)]
         for year in range(first, common.LAST_ALLOWED.year + 1):
             numbers = set(part.loc[part["time"].dt.year == year, "no"])
             lost = set(range(1, max(numbers, default=0) + 1)) - numbers
             if not numbers or lost:
-                problems.append(f"{kind} {year}: " + (f"{len(lost)}건 누락" if numbers else "파일 없음"))
+                problems.append(f"{market} {kind} {year}: " + (f"{len(lost)}건 누락" if numbers else "파일 없음"))
     return problems
 
 
@@ -150,16 +155,18 @@ def dart_frame(rows: list[dict], codes: dict[str, str]) -> pd.DataFrame:
 
 # ---------- 상태 ----------
 
-def managed_intervals(filings: pd.DataFrame) -> list[tuple]:
+def managed_intervals(filings: pd.DataFrame, already: dict | None = None) -> list[tuple]:
     """(종목코드, 지정 공시일, 해제 공시일 또는 None).
 
     사유 추가·변경·일부해제는 지정이 이어지는 것으로 본다. 지정 공시 없이 나온
     사유변경은 그날부터 지정된 것으로 보고, 짝이 없는 해제는 버린다.
+    already는 공시를 보기 전부터 관리종목이던 {종목코드: 시작일}이다.
     """
+    already = dict(already or {})
     part = filings[(filings["kind"] == "managed") & ~filings["title"].str.contains(OTHER_SECURITY)]
     found = []
-    for code, group in part.sort_values("time").groupby("isu_cd"):
-        start = None
+    for code, group in part.sort_values("time", kind="stable").groupby("isu_cd"):
+        start = already.pop(code, None)
         for row in group.itertuples():
             # 괄호 안의 '매매거래정지 및 정지해제'는 관리종목 해제가 아니다.
             title = row.title.split("(")[0]
@@ -171,7 +178,7 @@ def managed_intervals(filings: pd.DataFrame) -> list[tuple]:
                 start = row.time.normalize()
         if start is not None:
             found.append((code, start, None))
-    return found
+    return found + [(code, start, None) for code, start in already.items()]
 
 
 def build(prices: pd.DataFrame, kind: pd.DataFrame, dart_filings: pd.DataFrame) -> pd.DataFrame:
@@ -186,14 +193,23 @@ def build(prices: pd.DataFrame, kind: pd.DataFrame, dart_filings: pd.DataFrame) 
         """공시 다음 거래일. 장 마감 뒤 공시가 많아 당일에는 적용하지 않는다."""
         return days.searchsorted(when, side="right")
 
-    # 관리종목: 코스피는 KIND 공시, 코스닥은 KRX 소속부
-    listed = np.zeros(len(df), dtype=bool)
-    for code, start, end in managed_intervals(kind):
-        rows = rows_of.get(code, np.array([], dtype=int))
-        stop = len(days) if end is None else next_day(end)
-        listed[rows[(day[rows] >= next_day(start)) & (day[rows] < stop)]] = True
-    kospi = df["market"].eq("KOSPI")
-    managed = df["is_managed"].astype("boolean").mask(kospi, pd.Series(listed, index=df.index))
+    def managed_by_filing(market, already=None):
+        out = np.zeros(len(df), dtype=bool)
+        for code, start, end in managed_intervals(kind[kind["market"] == market], already):
+            rows = rows_of.get(code, np.array([], dtype=int))
+            begin, stop = np.searchsorted(day[rows], [next_day(start), len(days) if end is None else next_day(end)])
+            # 시세가 끊겼다 다시 나오면 재상장이다. 상장폐지 전의 상태를 잇지 않는다.
+            relisted = np.flatnonzero(np.diff(day[rows]) > 1) + 1
+            stop = min([stop, *relisted[relisted >= begin]])
+            out[rows[begin:stop]] = True
+        return pd.Series(out, index=df.index)
+
+    # 관리종목: 코스피는 KIND 공시. 코스닥은 KRX 소속부에 KIND 공시를 더한다.
+    # 소속부는 하나만 나와서 투자주의환기종목이나 외국기업이면 관리종목이 가려진다.
+    krx = df["is_managed"].astype("boolean")
+    first = df.loc[(day == 0) & df["market"].eq("KOSDAQ") & krx.fillna(False), "isu_cd"]
+    managed = (krx | managed_by_filing("KOSDAQ", dict.fromkeys(first, days[0]))).mask(
+        df["market"].eq("KOSPI"), managed_by_filing("KOSPI"))
 
     return pd.DataFrame({
         "date": df["date"], "code": df["code"], "is_managed": managed,
@@ -256,7 +272,8 @@ def _liquidating(rows_of, day, days, traded, kind, dart_filings) -> np.ndarray:
 
 def main(collect: bool = False) -> Path:
     folder = common.RAW_DIR / "status"
-    kind = read_kind(folder / "kind")
+    kind = pd.concat([read_kind(folder / name, market) for market, (name, _) in KIND_SOURCES.items()],
+                     ignore_index=True)
     problems = missing_kind(kind)
     for problem in problems:
         print("KIND 확인 필요:", problem)
