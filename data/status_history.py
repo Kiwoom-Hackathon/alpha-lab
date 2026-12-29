@@ -29,9 +29,13 @@ OTHER_SECURITY = re.compile(r"우선주|우B|\d우|우\)|신주인수권|ETF|ETN
 LIQUIDATION_OPEN = re.compile(r"정리매매.*(?:개시|재개)")
 LIQUIDATION_STOP = re.compile(r"보류|주권매매거래정지(?!해제|기간)")
 
+# 정지를 끝내기만 하는 공시. '매매거래정지 및 정지해제'는 정지와 해제를 함께 알리므로 남긴다.
+HALT_RELEASE = re.compile(r"거래정지의?\s*해제")
+
 FILING_LEAD = 5       # 정지 공시가 무거래보다 먼저 나올 수 있는 거래일 수
 LONG_NO_TRADE = 10    # 공시가 없어도 이 거래일을 넘겨 거래가 없으면 정지로 본다
 LIQUIDATION_DAYS = 7
+LIQUIDATION_WAIT = 10  # 코스닥 개시 공시 뒤 이 거래일 안에 거래가 시작돼야 한다
 
 
 # ---------- 원본 ----------
@@ -163,7 +167,7 @@ def managed_intervals(filings: pd.DataFrame) -> list[tuple]:
                 if start is not None:
                     found.append((code, start, row.time.normalize()))
                 start = None
-            elif "지정" in title and start is None:
+            elif ("지정" in title or "사유변경" in title) and start is None:
                 start = row.time.normalize()
         if start is not None:
             found.append((code, start, None))
@@ -202,6 +206,7 @@ def _halted(df, day, days, traded, kind, dart_filings) -> np.ndarray:
     """거래가 없는 구간 중 정지 공시가 확인된 날. 장중에만 멈춘 날은 거래일로 둔다."""
     halts = kind[(kind["kind"] == "halt") & ~kind["title"].str.contains(OTHER_SECURITY)]
     halts = pd.concat([halts, dart_filings[dart_filings["title"].str.contains("거래정지")]])
+    halts = halts[~halts["title"].str.contains(HALT_RELEASE)]
     filed = defaultdict(list)
     for code, when in zip(halts["isu_cd"], halts["time"].dt.normalize()):
         # 시세가 시작되기 전의 공시는 -1
@@ -234,15 +239,17 @@ def _liquidating(rows_of, day, days, traded, kind, dart_filings) -> np.ndarray:
 
     # 코스닥: 개시·재개 공시 다음 거래일부터 7거래일. 보류되거나 다시 정지되면 거기까지
     for code, group in dart_filings.groupby("isu_cd"):
-        opened = group.loc[group["title"].str.contains(LIQUIDATION_OPEN), "time"]
+        opened = group.loc[group["title"].str.contains(LIQUIDATION_OPEN), "time"].sort_values()
         rows = rows_of.get(code)
         if rows is None or opened.empty:
             continue
-        stops = days.searchsorted(group.loc[group["title"].str.contains(LIQUIDATION_STOP), "time"])
-        for start in days.searchsorted(opened.sort_values()):
-            stop = min((s for s in stops if s > start), default=len(days))
-            inside = rows[(day[rows] > start) & (day[rows] <= stop) & traded[rows]]
-            if len(inside) and day[inside[0]] - start <= 10:
+        stops = group.loc[group["title"].str.contains(LIQUIDATION_STOP), "time"]
+        for when in opened:
+            first = days.searchsorted(when, side="right")
+            # 보류·재정지 공시일까지 포함한다. 휴일 공시면 그 전 거래일까지다.
+            stop = days.searchsorted(stops[stops > when].min(), side="right") if (stops > when).any() else len(days)
+            inside = rows[(day[rows] >= first) & (day[rows] < stop) & traded[rows]]
+            if len(inside) and day[inside[0]] - first < LIQUIDATION_WAIT:
                 out[inside[:LIQUIDATION_DAYS]] = True
     return out
 
@@ -250,8 +257,11 @@ def _liquidating(rows_of, day, days, traded, kind, dart_filings) -> np.ndarray:
 def main(collect: bool = False) -> Path:
     folder = common.RAW_DIR / "status"
     kind = read_kind(folder / "kind")
-    for problem in missing_kind(kind):
+    problems = missing_kind(kind)
+    for problem in problems:
         print("KIND 확인 필요:", problem)
+    if problems:
+        raise ValueError("KIND 원본이 빠져 결과를 만들지 않는다. 빠진 페이지를 받아 다시 실행한다")
     if not collect and not _dart_path().exists():
         raise FileNotFoundError("DART 시장조치 공시가 없다. --collect로 먼저 받는다")
     rows = collect_dart() if collect else common.load_json(_dart_path())

@@ -68,6 +68,11 @@ def test_kind_ignores_reason_and_correction_mark(title, expected):
     assert sh._kind_of(title) == expected
 
 
+def test_managed_starts_from_reason_change_without_designation():
+    out = sh.build(prices(), kind((DAYS[3], "000001", "관리종목 사유변경")), filings())
+    assert flagged(out, "is_managed") == list(range(4, 40))
+
+
 def test_kosdaq_keeps_krx_flag_and_unknown():
     frame = pd.concat([prices("000001", "KOSDAQ", managed=True), prices("000002", "KOSDAQ")])
     out = sh.build(frame, kind(), filings())
@@ -93,6 +98,19 @@ def test_halt_needs_a_filing_or_a_long_gap():
     assert flagged(out, "halted", "000004") == [15, 16, 17]  # 길어질 것을 미리 알지 못한다
     assert flagged(out, "halted", "000005") == [0, 1]
     assert flagged(out, "halted", "000006") == []
+
+
+@pytest.mark.parametrize("market,title,expected", [
+    ("KOSPI", "매매거래정지및정지해제(중요내용공시)", [5]),
+    ("KOSPI", "매매거래정지및정지해제(매매거래정지 해제)", []),
+    ("KOSDAQ", "주권매매거래정지(투자자 보호)", [5]),
+    ("KOSDAQ", "주권매매거래정지해제(감자 주권 변경상장)", []),
+    ("KOSDAQ", "기타시장안내(상장폐지결정 및 주권매매거래정지의 해제)", []),
+])
+def test_release_filing_is_not_a_halt(market, title, expected):
+    notice = (DAYS[4], "000001", title)
+    found = (kind(notice), filings()) if market == "KOSPI" else (kind(), filings(notice))
+    assert flagged(sh.build(prices(market=market, stopped=(5,)), *found), "halted") == expected
 
 
 def test_kospi_liquidation_is_the_final_trading_after_delisting_filing():
@@ -147,6 +165,23 @@ def test_kosdaq_liquidation_stops_when_suspended():
     assert flagged(out, "liquidating", "000002") == [10, 11, 12]
 
 
+def test_kosdaq_liquidation_boundaries_on_weekdays_and_weekends():
+    saturday = pd.Timestamp("2014-01-04")  # DAYS[1]은 금요일, DAYS[2]는 월요일
+    def run(*rows, stopped=()):
+        out = sh.build(prices(market="KOSDAQ", stopped=stopped), kind(),
+                       filings(*((when, "000001", title) for when, title in rows)))
+        return flagged(out, "liquidating")
+    opened, held = "정리매매 개시", "기타시장안내(정리매매 보류 관련)"
+    assert run((DAYS[1], opened)) == run((saturday, opened)) == list(range(2, 9))
+    # 보류 공시일까지 포함하고, 주말 공시는 그 전 금요일(DAYS[6])까지다.
+    assert run((DAYS[1], opened), (DAYS[6], held)) == [2, 3, 4, 5, 6]
+    assert run((DAYS[1], opened), (saturday + pd.Timedelta(days=7), held)) == [2, 3, 4, 5, 6]
+    # 공시 뒤 10거래일 안에 거래가 시작돼야 한다.
+    for when in (DAYS[1], saturday):
+        assert run((when, opened), stopped=range(2, 11)) == list(range(11, 18))
+        assert run((when, opened), stopped=range(2, 12)) == []
+
+
 def write_xls(path, rows):
     cells = lambda row: "".join(f"<td>{c}</td>" for c in row)
     path.write_bytes(("<table>" + "".join(f"<tr>{cells(r)}</tr>" for r in rows) + "</table>").encode("cp949"))
@@ -187,3 +222,27 @@ def test_collect_dart_keeps_kosdaq_and_rejects_partial(tmp_path, monkeypatch):
     monkeypatch.setattr(dart, "call", reply(5))
     with pytest.raises(common.ApiError):
         sh.collect_dart()
+
+
+def test_main_keeps_old_result_when_kind_is_incomplete(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(common, "RAW_DIR", tmp_path)
+    monkeypatch.setattr(sh, "KIND_FROM", {"managed": 2024})
+    monkeypatch.setattr(sh.prep, "load", lambda *args: prices())
+    monkeypatch.setattr(dart, "corp_codes", dict)
+    folder = tmp_path / "status" / "kind"
+    folder.mkdir(parents=True)
+    common.save_json(sh._dart_path(), [
+        {"stock_code": "000001", "corp_code": "C", "rcept_dt": "20140110", "report_nm": "주권매매거래정지"}])
+    row = lambda no: (no, "2024-03-04 18:22", "가나다", "000001", "관리종목지정", sh.KOSPI_FILER)
+    result = tmp_path / "status" / "status.csv"
+    result.write_text("이전 결과", encoding="utf-8")
+
+    write_xls(folder / "a.xls", [row(3), row(1)])
+    with pytest.raises(ValueError):
+        sh.main()
+    assert "managed 2024: 1건 누락" in capsys.readouterr().out
+    assert result.read_text(encoding="utf-8") == "이전 결과"
+
+    write_xls(folder / "b.xls", [row(2)])
+    assert sh.main() == result
+    assert result.read_text(encoding="utf-8").startswith("date,code,is_managed,halted,liquidating")
