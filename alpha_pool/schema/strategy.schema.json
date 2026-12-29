@@ -59,7 +59,7 @@
       "pattern": "^[0-9a-f]{40}$"
     },
     "engine_version": {
-      "const": "2"
+      "const": "3"
     },
     "criteria_version": {
       "const": "3"

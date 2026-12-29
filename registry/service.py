@@ -5,6 +5,7 @@ import sqlite3
 from contextlib import contextmanager
 from uuid import uuid4
 
+from backtest.engine import ENGINE
 from contracts import parse_spec
 from expr import parse_expression
 from .gates import CRITERIA
@@ -193,7 +194,10 @@ class Research:
                     )
                     if k in result
                 }
-                item["current"] = result.get("criteria_version") == CRITERIA
+                item["current"] = (
+                    result.get("criteria_version") == CRITERIA
+                    and result.get("engine_version") == ENGINE
+                )
                 output.append(item)
             return output
 

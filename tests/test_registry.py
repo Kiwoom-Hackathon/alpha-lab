@@ -1,4 +1,6 @@
 import pytest
+from backtest.engine import ENGINE
+from registry.gates import CRITERIA
 from translator.drafts import DraftStore
 from registry.service import Research
 
@@ -35,6 +37,21 @@ def test_limits(tmp_path, strategy_payload):
             {**strategy_payload, "expression": "delta(close,1)/delay(close,1)"},
             other["draft_id"],
         )
+
+
+def test_history_marks_outdated_versions(tmp_path, strategy_payload):
+    store = DraftStore(tmp_path / "v.db", "one")
+    store.initialize()
+    service = Research(store)
+    service.initialize()
+    key = store.save("a", strategy_payload, None)["draft_id"]
+    service.approve(key, 1)
+    for i, (criteria, engine, expected) in enumerate([
+        (CRITERIA, ENGINE, True), (CRITERIA, "old", False), ("old", ENGINE, False),
+    ]):
+        rid = service.reserve(key, "IS", str(i), False)
+        service.finish(rid, {"status": "PASS", "criteria_version": criteria, "engine_version": engine})
+        assert service.history()[0]["current"] is expected
 
 
 def test_duplicate_idea_and_approval(tmp_path, strategy_payload):

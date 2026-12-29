@@ -65,6 +65,7 @@ type Run = {
   source: string;
   demo: boolean | number;
   used: number;
+  current: boolean;
   candidate: string;
   spec: Spec;
   passed_at: string;
@@ -367,6 +368,8 @@ function App() {
   const history = runs.filter((r) => r.draft === selected && !!r.demo === demo);
   const last = history.find((r) => r.period === "IS"),
     test = history.find((r) => r.source === last?.id && r.period === "Test");
+  // 가상 시세는 서버가 버전을 다시 검사하지 않는다.
+  const outdated = last?.status === "PASS" && !demo && !last.current;
   const active = runs.some((r) => r.status === "RUNNING");
   async function refresh() {
     const v = await api("state");
@@ -810,7 +813,11 @@ function App() {
                       ) : (
                         <>
                           <button
-                            className={last?.status === "PASS" ? "" : "primary"}
+                            className={
+                              last?.status === "PASS" && !outdated
+                                ? ""
+                                : "primary"
+                            }
                             disabled={busy || active || (!demo && !ready)}
                             onClick={() => submit("IS")}
                           >
@@ -821,7 +828,12 @@ function App() {
                                 : "IS 실행"}
                             <ArrowRight size={16} />
                           </button>
-                          {last?.status === "PASS" && (
+                          {outdated && (
+                            <span className="warn">
+                              평가 기준 또는 엔진 변경으로 IS 재실행 필요
+                            </span>
+                          )}
+                          {last?.status === "PASS" && !outdated && (
                             <button
                               className="primary"
                               disabled={
