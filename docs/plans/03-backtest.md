@@ -90,7 +90,7 @@
 
 실행 명령은 `python -m pytest -q tests/test_universe.py tests/test_portfolio.py tests/test_execution.py tests/test_backtest.py tests/test_metrics.py`다.
 
-**미정** — 완충선 소수 처리, 동점·무점수 보유 종목, 비용 반올림, 연환산 및 그 밖의 지표 집계 규약은 설정과 결정 근거를 남긴다. 고정 예제 통과와 실데이터 사용 승인을 구분한다.
+**미정** — 합병·분할로 코드가 끝난 종목의 손익, 완충선 소수 처리, 동점·무점수 보유 종목, 비용 반올림, 연환산 및 그 밖의 지표 집계 규약은 설정과 결정 근거를 남긴다. 고정 예제 통과와 실데이터 사용 승인을 구분한다.
 
 ### 공용 풀 비교용 IS 시계열
 
