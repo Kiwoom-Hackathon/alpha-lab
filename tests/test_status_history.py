@@ -126,6 +126,35 @@ def test_managed_does_not_carry_over_to_relisting():
     assert run(22) == list(range(13, 30))  # 재상장 뒤의 지정 (행 번호는 빠진 10일만큼 앞)
 
 
+def relisted(market="KOSPI", managed=pd.NA):
+    """거래일 10~19의 시세가 없는 종목. 행 번호 10이 거래일 20이다."""
+    return pd.concat([prices(market=market, managed=managed).drop(index=range(10, 20)), OTHER])
+
+
+@pytest.mark.parametrize("market", ["KOSPI", "KOSDAQ"])
+def test_new_designation_after_relisting_is_kept(market):
+    notices = kind((DAYS[5], "000001", "관리종목지정"), (DAYS[22], "000001", "관리종목지정"), market=market)
+    out = sh.build(relisted(market, False), notices, filings())
+    assert flagged(out, "is_managed") == [6, 7, 8, 9, *range(13, 30)]
+
+
+@pytest.mark.parametrize("market,title", [("KOSPI", "상장폐지"), ("KOSDAQ", "정리매매 개시")])
+def test_liquidation_does_not_carry_over_to_relisting(market, title):
+    def run(*days):
+        rows = [(DAYS[d], "000001", title) for d in days]
+        found = (kind(*rows), filings()) if market == "KOSPI" else (kind(), filings(*rows))
+        return flagged(sh.build(relisted(market, False), *found), "liquidating")
+    assert run(9) == []
+    assert run(5) == [6, 7, 8, 9]  # 7일을 채우지 못해도 재상장 뒤로 넘기지 않는다
+    assert run(5, 22) == [6, 7, 8, 9, *range(13, 20)]
+
+
+def test_halt_does_not_carry_over_to_relisting():
+    frame = pd.concat([prices(stopped=(8, 9, 20, 21)).drop(index=range(10, 20)), OTHER])
+    out = sh.build(frame, kind((DAYS[8], "000001", "매매거래정지및정지해제(중요내용공시)")), filings())
+    assert flagged(out, "halted") == [8, 9]
+
+
 def test_filings_apply_only_to_their_market():
     notice = (DAYS[3], "000001", "관리종목지정")
     kosdaq = prices(market="KOSDAQ", managed=False)

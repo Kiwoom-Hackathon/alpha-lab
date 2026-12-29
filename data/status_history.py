@@ -181,11 +181,33 @@ def managed_intervals(filings: pd.DataFrame, already: dict | None = None) -> lis
     return found + [(code, start, None) for code, start in already.items()]
 
 
+def split_listings(df, day, kind, dart_filings):
+    """시세가 끊겼다 다시 나온 종목(재상장)은 상장 구간마다 다른 종목코드로 나눈다.
+
+    공시는 그날까지 시작된 마지막 구간에만 붙여, 상장폐지 전의 상태가 재상장 뒤로
+    넘어가지 않게 한다. 거래정지는 시세 행이 남아 있어 구간이 나뉘지 않는다.
+    """
+    again = (df["isu_cd"] == df["isu_cd"].shift()) & (np.diff(day, prepend=day[:1]) > 1)
+    starts = df.loc[again].groupby("isu_cd")["date"].apply(list).to_dict()
+
+    def label(codes, times):
+        out = []
+        for code, when in zip(codes, times):
+            order = sum(start <= when for start in starts.get(code, ()))
+            out.append(f"{code}#{order + 1}" if order else code)
+        return out
+
+    df, moved = df.copy(), df["isu_cd"].isin(list(starts))
+    df.loc[moved, "isu_cd"] = label(df.loc[moved, "isu_cd"], df.loc[moved, "date"])
+    return df, *(f.assign(isu_cd=label(f["isu_cd"], f["time"])) for f in (kind, dart_filings))
+
+
 def build(prices: pd.DataFrame, kind: pd.DataFrame, dart_filings: pd.DataFrame) -> pd.DataFrame:
     """시세의 모든 (date, code)에 세 상태를 붙인다. 그날까지 나온 정보만 쓴다."""
     df = prices.sort_values(["isu_cd", "date"], ignore_index=True)
     days = pd.DatetimeIndex(np.sort(df["date"].unique()))
     day = days.get_indexer(df["date"])
+    df, kind, dart_filings = split_listings(df, day, kind, dart_filings)
     rows_of = df.groupby("isu_cd").indices
     traded = df["traded"].to_numpy(dtype=bool)
 
@@ -198,9 +220,6 @@ def build(prices: pd.DataFrame, kind: pd.DataFrame, dart_filings: pd.DataFrame) 
         for code, start, end in managed_intervals(kind[kind["market"] == market], already):
             rows = rows_of.get(code, np.array([], dtype=int))
             begin, stop = np.searchsorted(day[rows], [next_day(start), len(days) if end is None else next_day(end)])
-            # 시세가 끊겼다 다시 나오면 재상장이다. 상장폐지 전의 상태를 잇지 않는다.
-            relisted = np.flatnonzero(np.diff(day[rows]) > 1) + 1
-            stop = min([stop, *relisted[relisted >= begin]])
             out[rows[begin:stop]] = True
         return pd.Series(out, index=df.index)
 
