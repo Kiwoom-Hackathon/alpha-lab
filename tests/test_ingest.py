@@ -12,9 +12,15 @@ from translator.server import create_app
 from ui import ingest
 
 
+@pytest.fixture(autouse=True)
+def auto_mode(monkeypatch):
+    monkeypatch.setenv("ALPHA_DATA_MODE", "auto")
+
+
 def write_cache(directory):
+    columns = ["date", "code", *ingest.prep.FIELDS, *ingest.prep.ENGINE_FIELDS]
     for name in ingest.YEARS:
-        pq.write_table(pa.table({"x": [1]}), directory / name)
+        pq.write_table(pa.table({key: [1] for key in columns}), directory / name)
     (directory / "meta.json").write_text(json.dumps({"rows":11,"version":ingest.prep.data_version()}),encoding="utf-8")
 
 
@@ -136,3 +142,54 @@ def test_windows_cancel_worker_tree(monkeypatch):
         worker.wait.assert_awaited_once()
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("mode,keys,valid", [
+    ("auto", False, True),
+    ("auto", True, True),
+    ("local", True, True),
+    ("local", True, False),
+    ("invalid", True, False),
+    ("auto", False, False),
+])
+def test_offline_start(tmp_path, monkeypatch, mode, keys, valid):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(ingest.prep, "OUT_DIR", tmp_path)
+    monkeypatch.setenv("ALPHA_DATA_MODE", mode)
+    monkeypatch.setattr(ingest, "configured", lambda: keys)
+    worker = AsyncMock()
+    monkeypatch.setattr(ingest, "run", worker)
+    write_cache(tmp_path)
+    if not valid:
+        # Same row count, but an unusable schema must not be accepted.
+        pq.write_table(pa.table({"x": [1]}), tmp_path / "2014.parquet")
+    with TestClient(create_app(tmp_path / "app.db"), base_url="http://127.0.0.1:8000") as client:
+        client.headers["X-Alpha-Session"] = client.get("/api/session").json()["token"]
+        state = client.get("/api/state").json()
+        assert state["ready"] is valid
+        assert state["ingestion"]["source"] == ("local" if valid else None)
+    worker.assert_not_awaited()
+
+
+@pytest.mark.parametrize("restored", [False, True])
+def test_expired_key_rechecks_data(tmp_path, monkeypatch, restored):
+    monkeypatch.setattr(ingest.prep, "OUT_DIR", tmp_path)
+    monkeypatch.setattr(ingest, "configured", lambda: True)
+
+    async def expired(report):
+        if restored:
+            write_cache(tmp_path)
+        return 2
+
+    monkeypatch.setattr(ingest, "run", expired)
+    with TestClient(create_app(tmp_path / "app.db"), base_url="http://127.0.0.1:8000") as client:
+        client.headers["X-Alpha-Session"] = client.get("/api/session").json()["token"]
+        for _ in range(200):
+            state = client.get("/api/state").json()
+            if state["ingestion"]["status"] != "running":
+                break
+            time.sleep(.01)
+        assert state["ready"] is restored
+        assert state["ingestion"]["status"] == ("done" if restored else "error")
+        assert state["ingestion"]["source"] == ("local" if restored else None)

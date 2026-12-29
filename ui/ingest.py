@@ -26,8 +26,16 @@ def cached(directory):
     """Read only metadata, never the full price history."""
     try:
         meta = json.loads((directory / "meta.json").read_text(encoding="utf-8"))
-        counts = [pq.read_metadata(directory / name).num_rows for name in YEARS]
-        return meta["version"] == prep.data_version() and min(counts) > 0 and sum(counts) == meta["rows"]
+        if meta["version"] != prep.data_version():
+            return False
+        required = {"date", "code", *prep.FIELDS, *prep.ENGINE_FIELDS}
+        rows = 0
+        for name in YEARS:
+            info = pq.read_metadata(directory / name)
+            if not info.num_rows or not required.issubset(info.schema.names):
+                return False
+            rows += info.num_rows
+        return rows == meta["rows"]
     except (OSError, ValueError, KeyError, TypeError):
         return False
 
@@ -59,6 +67,14 @@ def collect(report):
     dart.collect(2015, 2024)
     report("prepare")
     build()
+
+
+def data_mode():
+    # Unknown modes must never opt a local installation into API calls.
+    value = os.getenv("ALPHA_DATA_MODE")
+    if value is None:
+        value = dotenv_values(common.ROOT / ".env").get("ALPHA_DATA_MODE")
+    return (value or "auto").strip().lower()
 
 
 def configured():

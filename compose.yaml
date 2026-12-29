@@ -4,6 +4,7 @@ services:
     ports:
       - "127.0.0.1:${ALPHA_API_PORT:-8000}:8000"
     environment:
+      ALPHA_DATA_MODE: ${ALPHA_DATA_MODE:-auto}
       KRX_API_KEY: ${KRX_API_KEY:-}
       DART_API_KEY: ${DART_API_KEY:-}
       ALPHA_UI_PORT: ${ALPHA_UI_PORT:-5173}
