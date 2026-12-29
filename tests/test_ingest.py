@@ -114,3 +114,25 @@ def test_env_configuration(tmp_path, monkeypatch):
     assert not ingest.configured()
     (tmp_path / ".env").write_text("KRX_API_KEY=example1\nDART_API_KEY=example2\n")
     assert ingest.configured()
+
+
+def test_windows_cancel_worker_tree(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    async def exercise():
+        worker = Mock(pid=123, returncode=None, stdout=asyncio.StreamReader(), wait=AsyncMock())
+        killer = Mock(wait=AsyncMock(return_value=0))
+        spawn = AsyncMock(side_effect=[worker, killer])
+        monkeypatch.setattr(ingest.sys, "platform", "win32")
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+        task = asyncio.create_task(ingest.run(lambda stage: None))
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not spawn.await_args_list[0].kwargs["start_new_session"]
+        assert spawn.await_args.args == ("taskkill.exe", "/PID", "123", "/T", "/F")
+        killer.wait.assert_awaited_once()
+        worker.wait.assert_awaited_once()
+
+    asyncio.run(exercise())

@@ -67,11 +67,28 @@ def configured():
                for key in ("KRX_API_KEY", "DART_API_KEY"))
 
 
+async def stop_tree(proc):
+    """Terminate only the import worker and its preprocessing children."""
+    if proc.returncode is not None:
+        return
+    with suppress(ProcessLookupError):
+        if sys.platform == "win32":
+            killer = await asyncio.create_subprocess_exec(
+                "taskkill.exe", "/PID", str(proc.pid), "/T", "/F",
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+            )
+            if await killer.wait() and proc.returncode is None:
+                proc.kill()
+        else:
+            os.killpg(proc.pid, signal.SIGTERM)
+    await proc.wait()
+
+
 async def run(report):
     proc = await asyncio.create_subprocess_exec(
         sys.executable, "-m", "ui.ingest", "--worker", cwd=common.ROOT,
         stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL, start_new_session=True,
+        stderr=asyncio.subprocess.DEVNULL, start_new_session=sys.platform != "win32",
     )
     try:
         async for line in proc.stdout:
@@ -80,11 +97,7 @@ async def run(report):
                 report(stage)
         return await proc.wait()
     finally:
-        if proc.returncode is None:
-            # Include the preprocessing pool when the server shuts down.
-            with suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGTERM)
-            await proc.wait()
+        await stop_tree(proc)
 
 
 if __name__ == "__main__":
