@@ -108,27 +108,45 @@ def install(app, drafts):
 
         try:
             result = await ingest.run(report)
-            messages = {
-                2: "API 키, 서비스 이용 권한과 호출 한도를 확인하세요.",
+            message = {
+                2: "API 키 또는 서비스 이용 권한을 확인하거나 팀 데이터로 교체하세요.",
                 3: "데이터 폴더 쓰기 권한과 저장 공간을 확인하세요.",
-            }
-            if result or not ingest.cached(prep.OUT_DIR):
-                progress.update(status="error", message=messages.get(
-                    result, "수집 데이터와 전처리 환경의 메모리를 확인하세요."))
-            else:
-                progress.update(status="done")
+            }.get(result, "수집 데이터와 전처리 환경의 메모리를 확인하세요.")
         except Exception:
-            progress.update(status="error", message="수집 프로세스를 실행할 수 없습니다.")
+            result = None
+            message = "수집 프로세스를 실행할 수 없습니다."
+
+        # A valid snapshot may have been installed while the worker was running.
+        try:
+            issue = await asyncio.to_thread(ingest.cache_issue, prep.OUT_DIR)
+        except Exception:
+            progress.update(status="error", message="수집 후 로컬 데이터를 확인하지 못했습니다.")
+            return
+        if issue:
+            progress.update(status="error", message=issue if result == 0 else f"{message} {issue}")
+        else:
+            progress.update(status="done", source="api" if result == 0 else "local")
 
     @asynccontextmanager
     async def startup(enabled):
-        available = ingest.cached(prep.OUT_DIR)
+        mode = ingest.data_mode()
+        issue = await asyncio.to_thread(ingest.cache_issue, prep.OUT_DIR)
+        available = issue is None
         configured = ingest.configured()
-        progress.update(status="done" if available else "idle", configured=configured, stage=None)
+        progress.clear()
+        progress.update(
+            status="done" if available else "idle",
+            source="local" if available else None,
+            mode=mode, configured=configured, stage=None,
+        )
         task = None
-        if enabled and configured and not available:
+        if mode not in ("auto", "local"):
+            progress.update(message="ALPHA_DATA_MODE에는 auto 또는 local을 지정하세요.")
+        elif enabled and mode == "auto" and configured and not available:
             progress.update(status="running")
             task = asyncio.create_task(prepare())
+        elif issue:
+            progress.update(message=issue)
         try:
             yield
         finally:

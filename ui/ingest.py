@@ -6,6 +6,7 @@ import json
 import signal
 from contextlib import suppress
 
+import pyarrow as pa
 import pyarrow.parquet as pq
 import sys
 from tempfile import TemporaryDirectory
@@ -22,14 +23,28 @@ STAGES = ("price", "info", "accounts", "prepare")
 YEARS = [f"{year}.parquet" for year in range(2014, 2025)]
 
 
-def cached(directory):
-    """Read only metadata, never the full price history."""
+def cache_issue(directory: Path) -> str | None:
+    """Return a display-safe reason, or None for a usable local dataset."""
+    name = "meta.json"
     try:
-        meta = json.loads((directory / "meta.json").read_text(encoding="utf-8"))
-        counts = [pq.read_metadata(directory / name).num_rows for name in YEARS]
-        return meta["version"] == prep.data_version() and min(counts) > 0 and sum(counts) == meta["rows"]
-    except (OSError, ValueError, KeyError, TypeError):
-        return False
+        meta = json.loads((directory / name).read_text(encoding="utf-8"))
+        expected_rows = meta["rows"]
+        if meta["version"] != prep.data_version():
+            return "전처리 버전이 일치하지 않습니다. 원본과 전처리 파일의 버전을 확인하세요."
+        required = {"date", "code", *prep.FIELDS, *prep.ENGINE_FIELDS}
+        rows = 0
+        for name in YEARS:
+            info = pq.read_metadata(directory / name)
+            if not info.num_rows or not required.issubset(info.schema.names):
+                return f"{name}에 데이터 또는 필수 열이 없습니다."
+            rows += info.num_rows
+        if rows != expected_rows:
+            return "연도별 데이터 행 수가 meta.json과 일치하지 않습니다."
+    except FileNotFoundError:
+        return f"데이터 파일이 없습니다. data/processed/{name}"
+    except (OSError, ValueError, KeyError, TypeError, pa.ArrowException):
+        return f"{name}을 읽을 수 없습니다. 파일 형식과 접근 권한을 확인하세요."
+    return None
 
 
 def build():
@@ -43,8 +58,8 @@ def build():
             prep.build(workers=2)
         finally:
             prep.OUT_DIR = target
-        if not cached(stage):
-            raise ValueError("incomplete dataset")
+        if issue := cache_issue(stage):
+            raise ValueError(issue)
         (target / "meta.json").unlink(missing_ok=True)
         for name in [*YEARS, "meta.json"]:
             (stage / name).replace(target / name)
@@ -61,8 +76,16 @@ def collect(report):
     build()
 
 
+def data_mode():
+    # Unknown modes must never opt a local installation into API calls.
+    value = os.getenv("ALPHA_DATA_MODE", "").strip()
+    if not value:
+        value = dotenv_values(common.ROOT / ".env", encoding="utf-8-sig").get("ALPHA_DATA_MODE")
+    return (value or "auto").strip().lower()
+
+
 def configured():
-    values = dotenv_values(common.ROOT / ".env")
+    values = dotenv_values(common.ROOT / ".env", encoding="utf-8-sig")
     return all((os.getenv(key) or values.get(key) or "").strip()
                for key in ("KRX_API_KEY", "DART_API_KEY"))
 

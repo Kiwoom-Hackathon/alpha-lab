@@ -13,6 +13,8 @@ export type ImportState = {
   message?: string;
   hasStatus: boolean;
   configured: boolean;
+  mode?: string;
+  source?: "local" | "api" | null;
 };
 
 export function DataSetup({
@@ -22,6 +24,8 @@ export function DataSetup({
   job: ImportState;
   ready: boolean;
 }) {
+  const localOnly = job.mode === "local";
+  const auto = job.mode === "auto";
   const running = job.status === "running";
   const current = steps.findIndex(([key]) => key === job.stage);
   return (
@@ -29,20 +33,36 @@ export function DataSetup({
       <article>
         <h2>실데이터 준비</h2>
         <p>
-          서버 시작 시 저장된 데이터가 없으면 자동으로 수집하고 전처리합니다.
-          이후 백테스트에서는 저장된 파일을 바로 읽습니다.
+          {localOnly
+            ? "로컬 전용 모드입니다. KRX·DART API를 호출하지 않습니다."
+            : auto
+              ? "로컬 데이터를 먼저 확인하고, 유효한 데이터가 없을 때만 설정된 키로 수집합니다."
+              : job.mode === undefined
+                ? "설정을 확인하고 있습니다."
+                : "데이터 모드 설정 오류로 자동 수집을 중지했습니다."}
         </p>
         <div className="config">
           <KeyRound size={17} />
           API 키 <span className="grow" />
           <span className={job.configured ? "tag PASS" : "tag"}>
-            {job.configured ? "설정됨" : ready ? "불필요" : "설정 필요"}
+            {!auto || job.source === "local"
+              ? "사용 안 함"
+              : job.configured
+                ? "설정됨"
+                : "미설정"}
           </span>
         </div>
-        {!job.configured && !ready && (
+        {!ready && !running && (
+          <p>
+            팀 데이터의 data/raw와 data/processed를 한 세트로 설치하고 서버를
+            재시작하세요. 전처리 버전과 연도별 파일을 확인합니다.
+          </p>
+        )}
+        {auto && !job.configured && !ready && (
           <>
             <p>
-              프로젝트 루트의 <code>.env</code>에 두 키를 입력하세요.
+              직접 수집하려면 프로젝트 루트의 <code>.env</code>에 두 키를
+              입력하세요.
             </p>
             <pre>{"KRX_API_KEY=\nDART_API_KEY="}</pre>
             <p>
@@ -55,7 +75,9 @@ export function DataSetup({
         {ready ? (
           <p className="hint">
             <Check size={16} />
-            data/processed에서 전처리 파일을 재사용합니다.
+            {job.source === "local"
+              ? "로컬 데이터 사용 중 · data/processed"
+              : "수집 및 전처리를 완료했습니다."}
           </p>
         ) : job.status === "error" ? (
           <p>
@@ -71,7 +93,7 @@ export function DataSetup({
       </article>
       <article>
         <div className="row">
-          <h2>진행 상황</h2>
+          <h2>{job.source === "local" ? "저장된 데이터" : "진행 상황"}</h2>
           <span className="grow" />
           <span
             role="status"
@@ -126,7 +148,7 @@ export function DataSetup({
             );
           })}
         </ol>
-        {job.status === "error" && (
+        {job.message && (
           <p role="alert" className="warn">
             {job.message}
           </p>
