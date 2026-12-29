@@ -117,15 +117,21 @@ def install(app, drafts):
             message = "수집 프로세스를 실행할 수 없습니다."
 
         # A valid snapshot may have been installed while the worker was running.
-        if await asyncio.to_thread(ingest.cached, prep.OUT_DIR):
-            progress.update(status="done", source="api" if result == 0 else "local")
+        try:
+            issue = await asyncio.to_thread(ingest.cache_issue, prep.OUT_DIR)
+        except Exception:
+            progress.update(status="error", message="수집 후 로컬 데이터를 확인하지 못했습니다.")
+            return
+        if issue:
+            progress.update(status="error", message=issue if result == 0 else f"{message} {issue}")
         else:
-            progress.update(status="error", message=message)
+            progress.update(status="done", source="api" if result == 0 else "local")
 
     @asynccontextmanager
     async def startup(enabled):
         mode = ingest.data_mode()
-        available = await asyncio.to_thread(ingest.cached, prep.OUT_DIR)
+        issue = await asyncio.to_thread(ingest.cache_issue, prep.OUT_DIR)
+        available = issue is None
         configured = ingest.configured()
         progress.clear()
         progress.update(
@@ -139,6 +145,8 @@ def install(app, drafts):
         elif enabled and mode == "auto" and configured and not available:
             progress.update(status="running")
             task = asyncio.create_task(prepare())
+        elif issue:
+            progress.update(message=issue)
         try:
             yield
         finally:

@@ -37,7 +37,7 @@ def check_allowed(value) -> date:
 
 
 def api_key(name: str) -> str:
-    load_dotenv(ROOT / ".env")
+    load_dotenv(ROOT / ".env", encoding="utf-8-sig")
     key = os.environ.get(name, "").strip()
     if not key:
         raise ApiError(f"{name}가 .env에 없다")
