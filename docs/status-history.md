@@ -2,7 +2,13 @@
 
 2014~2024년 모든 종목의 관리종목, 거래정지, 정리매매 여부를 날짜별로 만든다. KRX 시세에는 코스닥 관리종목만 있어 나머지는 공시로 복원한다. 코드는 [data/status_history.py](../data/status_history.py)에 있다.
 
-## 만드는 방법
+## 사용 방법
+
+평소에는 팀 비공개 드라이브에 공유한 `status.parquet`를 `data/processed/`에 넣어 그대로 쓴다. 파일 내용이 데이터 버전에 들어가므로 각자 만들지 않고 모두 같은 파일을 쓴다. 파일은 외부에 공유하거나 Git에 올리지 않는다.
+
+## 다시 만드는 방법
+
+오류를 고치거나 전처리의 종목코드가 바뀌었을 때만 한 명이 다시 만든다. 새 파일은 팀 전체가 함께 교체하고 IS를 다시 실행한다.
 
 KRX·DART 원본 수집과 `python -m data.prep`을 먼저 끝낸다.
 
@@ -18,6 +24,7 @@ KRX·DART 원본 수집과 `python -m data.prep`을 먼저 끝낸다.
    - 엑셀에는 현재 페이지만 저장된다. 페이지당 건수를 최대로 늘리고 모든 페이지를 받는다.
 2. `python -m data.status_history --collect`를 실행한다. 코스닥 시장조치 공시를 DART에서 받고(약 440회 호출) `data/raw/status/status.csv`를 만든다. 다시 만들 때는 `--collect`를 뺀다.
 3. `KIND 확인 필요`로 나온 연도는 빠진 페이지를 받아 다시 실행한다.
+4. `python -m data.status data/raw/status/status.csv`로 `data/processed/status.parquet`를 만들어 공유한다. 이 명령은 PR #7에서 추가된다.
 
 결과 열은 `date, code, is_managed, halted, liquidating`이다. `code`는 전처리 파일의 내부 코드이며 `_2` 같은 접미사를 유지한다. 원본과 결과는 `data/raw/`에 있어 Git에 올라가지 않는다.
 
