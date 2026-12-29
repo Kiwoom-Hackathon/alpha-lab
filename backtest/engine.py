@@ -10,7 +10,7 @@ from .metrics import summarize, trade_dependence
 
 PERIODS = {"IS": ("2015-01-01", "2021-12-31"), "Test": ("2022-01-01", "2024-12-31")}
 COSTS = {"mock": (0.0035, 0.0005), "live": (0.00015, 0.0005), "stress": (0.0035, 0.005)}
-ENGINE = "2"
+ENGINE = "3"
 
 
 def eligible_mask(market, universe, status_history=None):
@@ -171,6 +171,12 @@ def run_backtest(spec, market, scores, eligible, config, *, offset=None):
                     or row.get("liquidating", False)
                 ):
                     reason = "정리매매"
+                # 신호일 장 마감 뒤 지정된 종목. 체결일 값은 개장 전에 알 수 있다.
+                elif side == "buy" and (
+                    pd.isna(row.get("is_managed", False))
+                    or row.get("is_managed", False)
+                ):
+                    reason = "관리종목"
                 elif not row.base_price > 0:
                     reason = "기준가 누락"
                 elif (row.raw_open / row.base_price - 1) * (

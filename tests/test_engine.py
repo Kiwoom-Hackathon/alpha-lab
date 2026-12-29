@@ -125,3 +125,40 @@ def test_is_with_delisted_random_member(monkeypatch, strategy_payload):
     assert result["metrics"]["random_missing"] == 0
     assert 500 < result["metrics"]["random_affected"] <= 1000
     assert result["checks"]["random_percentile"]["status"] == "PASS"
+
+
+@pytest.mark.parametrize("value", [True, pd.NA])
+def test_does_not_buy_stock_designated_after_signal(strategy_payload, value):
+    m = sample_market("IS")
+    m = m[m.date < "2015-03-10"].copy()
+    cfg = BacktestConfig("IS", 100000000, 1.5, (0,), "mock", "hold", 42)
+    spec = parse_spec(strategy_payload)
+    mask = eligible_mask(m, "all")
+    scores = evaluate_expression("close", m, mask)
+    before = run_backtest(spec, m, scores, mask, cfg)
+    first = before.orders.iloc[0]
+    assert first.side == "buy" and first.filled_qty > 0
+
+    # 신호일에는 정상이고 체결일부터 관리종목이다. 후보 선정은 신호일 값 그대로다.
+    m["is_managed"] = m.is_managed.astype("boolean")
+    m.loc[(m.code == first.code) & (m.date == first.trade_date), "is_managed"] = value
+    after = run_backtest(spec, m, scores, mask, cfg)
+    blocked = after.orders[(after.orders.code == first.code) & (after.orders.trade_date == first.trade_date)]
+    assert blocked.filled_qty.tolist() == [0] and blocked.reason.tolist() == ["관리종목"]
+    bought = [set(run.orders.code[(run.orders.trade_date == first.trade_date) & (run.orders.filled_qty > 0)])
+              for run in (before, after)]
+    assert bought[1] == bought[0] - {first.code}
+
+
+def test_can_sell_stock_that_became_managed(strategy_payload):
+    m = sample_market("IS")
+    m = m[m.date < "2015-06-10"].copy()
+    cfg = BacktestConfig("IS", 100000000, 1.5, (0,), "mock", "hold", 42)
+    spec = parse_spec(strategy_payload)
+    first = run_backtest(spec, m, evaluate_expression("close", m, eligible_mask(m, "all")),
+                         eligible_mask(m, "all"), cfg).orders.iloc[0]
+    m.loc[(m.code == first.code) & (m.date > first.trade_date), "is_managed"] = True
+    mask = eligible_mask(m, "all")
+    orders = run_backtest(spec, m, evaluate_expression("close", m, mask), mask, cfg).orders
+    sold = orders[(orders.code == first.code) & (orders.side == "sell")]
+    assert sold.filled_qty.tolist() == [first.filled_qty]

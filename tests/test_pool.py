@@ -19,7 +19,7 @@ def item():
         buffer_ratio=1.5,
         schema_version="1",
         data_version="a" * 12,
-        engine_version="2",
+        engine_version="3",
         criteria_version="3",
         config_version="1",
         pool_commit="a" * 40,
@@ -120,7 +120,7 @@ def test_candidate_output_contains_no_test_details(
     meta = dict(
         status="PASS",
         criteria_version="3",
-        engine_version="2",
+        engine_version="3",
         data_version="a" * 12,
         policy=pool.load_policy(),
     )
