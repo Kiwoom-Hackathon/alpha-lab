@@ -1,0 +1,26 @@
+services:
+  backend:
+    build: .
+    ports:
+      - "127.0.0.1:${ALPHA_API_PORT:-8000}:8000"
+    environment:
+      KRX_API_KEY: ${KRX_API_KEY:-}
+      DART_API_KEY: ${DART_API_KEY:-}
+      ALPHA_UI_PORT: ${ALPHA_UI_PORT:-5173}
+      ALPHA_AUTHOR: ${ALPHA_AUTHOR:-local}
+    volumes:
+      - ${ALPHA_STORAGE:-./storage}:/app/storage
+      - ./data/raw:/app/data/raw
+      - ./data/processed:/app/data/processed
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+  frontend:
+    build: ./ui
+    ports:
+      - "127.0.0.1:${ALPHA_UI_PORT:-5173}:80"
+    depends_on:
+      backend:
+        condition: service_healthy

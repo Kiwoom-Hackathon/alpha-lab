@@ -203,3 +203,24 @@ def test_expires_after_270_days_and_skips_foreign_currency():
 def test_load_rejects_dates_after_cutoff():
     with pytest.raises(ValueError):
         prep.load("2024-01-01", "2025-01-02")
+
+
+def test_account_file_and_filing_cutoff(tmp_path, monkeypatch):
+    monkeypatch.setattr(prep.common, "RAW_DIR", tmp_path)
+    root = tmp_path / "dart/accounts"
+    rows = [{"rcept_no": d+"000001", "account_nm": "자산총계"} for d in ("20241231", "20250101")]
+    prep.common.save_json(root / "2024_11011.json.gz", {"rows": rows})
+    (root / "2025_11011.json.gz").write_bytes(b"must not read")
+    assert prep.read_accounts().rcept_no.tolist() == ["20241231000001"]
+
+
+def test_security_type_as_of():
+    prices = pd.DataFrame({"date": pd.to_datetime(["2024-03-01", "2024-01-01", "2024-02-10"]),
+                           "isu_cd": "A"}, index=[3, 7, 8])
+    info = pd.DataFrame({"date": pd.to_datetime(["2024-02-01", "2024-03-01"]),
+                         "ISU_SRT_CD": "A", "SECUGRP_NM": ["old", "new"],
+                         "KIND_STKCERT_TP_NM": ["a", "b"]})
+    result = prep.add_security_type(prices, info)
+    assert result.index.tolist() == [3, 7, 8]
+    assert result.sec_type.fillna("-").tolist() == ["new", "-", "old"]
+    assert result.stock_kind.fillna("-").tolist() == ["b", "-", "a"]

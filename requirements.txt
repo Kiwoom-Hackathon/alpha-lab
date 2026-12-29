@@ -4,3 +4,7 @@ pyarrow
 requests
 python-dotenv
 pytest
+fastapi>=0.115,<1
+mcp>=1.30,<2
+uvicorn>=0.31,<1
+jsonschema>=4.23,<5
