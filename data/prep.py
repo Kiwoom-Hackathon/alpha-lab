@@ -62,7 +62,7 @@ def read_prices(year: int) -> pd.DataFrame:
     return out
 
 
-def _review_adjustments(df, prev, lookup) -> tuple[pd.Series, pd.Series]:
+def _review_adjustments(df, prev, lookup, titles) -> tuple[pd.Series, pd.Series]:
     """의심스러운 날의 분류와, 확인된 경우의 주식 교환 비율."""
     case = pd.Series(pd.NA, index=df.index, dtype="string")
     ratio = pd.Series(np.nan, index=df.index)
@@ -89,11 +89,19 @@ def _review_adjustments(df, prev, lookup) -> tuple[pd.Series, pd.Series]:
     for event in events.itertuples():
         name, value = corp_actions.classify(event, found.get(event.isu_cd, {}))
         case[event.Index], ratio[event.Index] = name, value
+
+    unknown = events[(case[events.index] == corp_actions.UNVERIFIED)
+                     & (events["date"] >= corp_actions.FIRST_DISCLOSURE)]
+    found = titles(list(zip(unknown["isu_cd"], unknown["date"]))) if len(unknown) else {}
+    for event in unknown.itertuples():
+        name, value = corp_actions.classify_by_titles(event, found.get((event.isu_cd, event.date), []))
+        case[event.Index], ratio[event.Index] = name, value
     return case, ratio
 
 
-def adjust_prices(raw: pd.DataFrame, lookup=lambda stocks: {}) -> pd.DataFrame:
-    """수정주가와 거래 상태를 만든다. lookup은 종목코드별 DART 공시를 돌려준다.
+def adjust_prices(raw: pd.DataFrame, lookup=lambda stocks: {}, titles=lambda events: {}) -> pd.DataFrame:
+    """수정주가와 거래 상태를 만든다. lookup은 종목코드별 DART 공시를, titles는
+    (종목코드, 날짜)별 공시 제목을 돌려준다.
 
     수정계수는 첫 거래일을 1로 두고 앞으로 누적한다. 과거 값이 나중의 분할로
     바뀌지 않아, 뒤 날짜를 잘라내도 같은 값이 나온다.
@@ -108,7 +116,7 @@ def adjust_prices(raw: pd.DataFrame, lookup=lambda stocks: {}) -> pd.DataFrame:
     prev = df.groupby("isu_cd")[["raw_close", "shares", "raw_volume"]].shift()
     prev = prev.mask(relisted)
 
-    df["adj_case"], ratio = _review_adjustments(df, prev, lookup)
+    df["adj_case"], ratio = _review_adjustments(df, prev, lookup, titles)
     df["adj_unverified"] = (df["adj_case"] == corp_actions.UNVERIFIED).fillna(False).astype(bool)
 
     # 재상장과 확인하지 못한 조정은 별도 종목으로 나눠, 이동 창이 그날을 넘지 않게 한다.
@@ -118,7 +126,7 @@ def adjust_prices(raw: pd.DataFrame, lookup=lambda stocks: {}) -> pd.DataFrame:
     df.loc[split, "code"] = df.loc[split, "isu_cd"] + "_" + (part[split] + 1).astype(str)
     prev_close = prev["raw_close"].mask(df["adj_unverified"])
 
-    # 하루 계수: 보통은 전일 종가 / 기준가, 확인된 감자와 거래재개는 1 / 교환 비율
+    # 하루 계수: 보통은 전일 종가 / 기준가, 확인된 감자·주식병합과 거래재개는 1 / 교환 비율
     step = (1 / ratio).fillna(prev_close / df["base_price"])
     df["adj_factor"] = step.fillna(1.0).groupby(df["code"], sort=False).cumprod()
     # 상장 첫날 등락률은 공모가 기준이라 쓰지 않는다.
@@ -270,7 +278,7 @@ def build(workers: int | None = None) -> None:
         info = pool.submit(krx.load_info)
         raw = pd.concat(pool.map(read_prices, years), ignore_index=True)
         accounts, info = accounts.result(), info.result()
-    prices = add_security_type(adjust_prices(raw, corp_actions.dart_lookup), info)
+    prices = add_security_type(adjust_prices(raw, corp_actions.dart_lookup, corp_actions.title_lookup), info)
     balance, flows = build_fundamentals(accounts)
     df = attach_fundamentals(prices, balance, flows, dart.corp_codes())
     df = df[["date", "code", *FIELDS, *ENGINE_FIELDS]].sort_values(["date", "code"])
