@@ -1,5 +1,6 @@
 import pytest
 
+from registry import research
 from registry.research import evaluate, load_policy, start_offsets
 from contracts import parse_spec
 
@@ -24,3 +25,23 @@ def test_synthetic_flow(strategy_payload):
     assert result["config"]["start_offsets"] == (0, 5, 10, 15) and len(result["offsets"]) == 4
     assert result["chart"][-1]["date"] < "2022"
     assert evaluate(spec, "Test", True, pool)["status"] == "PASS"
+
+
+@pytest.mark.parametrize("left,short", [
+    (25, "30"),   # 마지막 경로가 시작할 수 없다
+    (15, "20, 30"),
+    (31, "30"),   # 마지막 경로에 신호일만 남는다
+    (32, None),   # 신호일과 체결일이 모두 있다
+])
+def test_short_history_is_incomplete_with_reason(monkeypatch, strategy_payload, left, short):
+    market = research.sample_market("IS")
+    first = market.date.drop_duplicates().iloc[-left]
+    market["op_income"] = market.op_income.where(market.date >= first)
+    monkeypatch.setattr(research, "sample_market", lambda period: market)
+    spec = parse_spec({**strategy_payload, "expression": "rank(op_income)", "rebalance_days": 40})
+    result = evaluate(spec, "IS", True, {"series": {}, "commit": "sample"})
+    if short is None:
+        assert len(result["offsets"]) == 4
+    else:
+        assert result["status"] == "INCOMPLETE"
+        assert f"{left}일뿐" in result["message"] and f"시작일 {short}거래일" in result["message"]
