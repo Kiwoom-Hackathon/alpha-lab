@@ -119,11 +119,11 @@ def classify_by_titles(event, titles) -> tuple[str, float]:
     return UNVERIFIED, np.nan
 
 
-def title_lookup(events) -> dict:
+def title_lookup(events, path=None) -> dict:
     """(종목코드, 날짜) → 그 전날까지의 공시 제목."""
     codes = dart.corp_codes()
     corps = {(s, day): (corp_of_stock(s, codes), day.date()) for s, day in events}
-    found = dart.fetch_titles({key for key in corps.values() if key[0]})
+    found = dart.fetch_titles({key for key in corps.values() if key[0]}, path=path)
     return {event: found.get(key, []) for event, key in corps.items()}
 
 

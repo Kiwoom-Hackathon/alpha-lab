@@ -143,12 +143,13 @@ def fetch_disclosures(corps, workers: int = 8) -> dict:
     return {c: saved[c] for c in corps}
 
 
-def fetch_titles(events, workers: int = 4) -> dict:
+def fetch_titles(events, workers: int = 4, path=None) -> dict:
     """사건일 전날까지 나온 기업행위 공시. {(고유번호, 사건일): [[접수일, 제목], ...]}
 
     접수 시각을 알 수 없으므로 사건 당일 공시도 담지 않는다. 저장된 사건은 다시 조회하지 않는다.
+    기본 저장 위치는 전처리 버전에 들어간다. 전처리 뒤에 조회하는 쪽은 path를 따로 준다.
     """
-    path = common.RAW_DIR / "dart" / "titles.json.gz"
+    path = path or common.RAW_DIR / "dart" / "titles.json.gz"
     saved = common.load_json(path) if path.exists() else {}
     keys = {(corp, common.check_allowed(day)): f"{corp}:{common.parse_day(day):%Y%m%d}" for corp, day in events}
     todo = sorted((key, corp, day) for (corp, day), key in keys.items() if key not in saved)
