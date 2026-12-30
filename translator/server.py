@@ -5,18 +5,28 @@ from dataclasses import fields
 import os
 from pathlib import Path
 
+from dotenv import dotenv_values
 from fastapi import FastAPI
 from mcp.server.fastmcp import FastMCP
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from contracts import CHOICES, PERIODS, StrategySpec
+from data import common
 from data.prep import FIELDS
 from expr import ExpressionError, OPERATORS, parse_expression
 from translator.drafts import DraftStore
 
 
+def local_author():
+    # Compose injects .env; a direct uvicorn run must resolve the same author.
+    value = os.getenv("ALPHA_AUTHOR", "").strip()
+    if not value:
+        value = dotenv_values(common.ROOT / ".env", encoding="utf-8-sig").get("ALPHA_AUTHOR")
+    return (value or "").strip() or "local"
+
+
 def create_app(db_path=Path("storage/research.db"), *, auto_prepare=True):
-    drafts = DraftStore(db_path, os.getenv("ALPHA_AUTHOR") or "local")
+    drafts = DraftStore(db_path, local_author())
     mcp = FastMCP(
         "Alpha Lab",
         stateless_http=True,

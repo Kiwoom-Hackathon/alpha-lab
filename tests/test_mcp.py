@@ -1,5 +1,6 @@
 import pytest
 from fastapi.testclient import TestClient
+from translator import server
 from translator.server import create_app
 
 
@@ -38,3 +39,23 @@ def test_tools(tmp_path, strategy_payload):
         assert client.get("/health", headers={"Host":"untrusted.example"}).status_code == 400
     from translator.drafts import DraftStore
     assert DraftStore(db, "another").page()["items"] == []
+
+
+@pytest.mark.parametrize("env,dotenv,encoding,author", [
+    (None, "ALPHA_AUTHOR=alice\n", "utf-8", "alice"),
+    ("  ", "ALPHA_AUTHOR=alice\n", "utf-8-sig", "alice"),
+    ("bob", "ALPHA_AUTHOR=alice\n", "utf-8", "bob"),
+    (None, "ALPHA_AUTHOR=\n", "utf-8", "local"),
+    (None, None, None, "local"),
+])
+def test_author_falls_back_to_dotenv(tmp_path, monkeypatch, env, dotenv, encoding, author):
+    monkeypatch.setattr(server.common, "ROOT", tmp_path)
+    monkeypatch.delenv("ALPHA_AUTHOR", raising=False)
+    if env is not None:
+        monkeypatch.setenv("ALPHA_AUTHOR", env)
+    if dotenv is not None:
+        (tmp_path / ".env").write_text(dotenv, encoding=encoding)
+    app = create_app(tmp_path / "app.db", auto_prepare=False)
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        client.headers["X-Alpha-Session"] = client.get("/api/session").json()["token"]
+        assert client.get("/api/state").json()["author"] == author
