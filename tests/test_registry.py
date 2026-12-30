@@ -15,16 +15,16 @@ def test_limits(tmp_path, strategy_payload):
         d = drafts.save(str(i), strategy_payload, parent)
         parent = d["draft_id"]
         with pytest.raises(ValueError):
-            service.reserve(parent, "IS", "bad", False)
+            service.reserve(parent, "IS", "bad")
         service.approve(parent, d["version"])
-        rid = service.reserve(parent, "IS", f"is{i}", False)
+        rid = service.reserve(parent, "IS", f"is{i}")
         service.finish(rid, {"status": "PASS", "metrics": {}, "checks": {}})
         if i == 3:
             with pytest.raises(ValueError):
-                service.reserve(parent, "Test", "last", False)
+                service.reserve(parent, "Test", "last")
         else:
-            rid = service.reserve(parent, "Test", f"t{i}", False)
-            assert service.reserve(parent, "Test", f"t{i}", False) == None
+            rid = service.reserve(parent, "Test", f"t{i}")
+            assert service.reserve(parent, "Test", f"t{i}") == None
             service.finish(rid, {"status": "FAIL", "metrics": {"secret": 1337}})
     assert "secret" not in str(service.history())
     assert service.history()[0]["used"] == 3
@@ -49,7 +49,7 @@ def test_history_marks_outdated_versions(tmp_path, strategy_payload):
     for i, (criteria, engine, expected) in enumerate([
         (CRITERIA, ENGINE, True), (CRITERIA, "old", False), ("old", ENGINE, False),
     ]):
-        rid = service.reserve(key, "IS", str(i), False)
+        rid = service.reserve(key, "IS", str(i))
         service.finish(rid, {"status": "PASS", "criteria_version": criteria, "engine_version": engine})
         assert service.history()[0]["current"] is expected
 
@@ -86,13 +86,13 @@ def test_concurrent_final_slot(tmp_path, strategy_payload):
     service.initialize()
     key = drafts.save("q", strategy_payload, None)["draft_id"]
     service.approve(key, 1)
-    service.finish(service.reserve(key, "IS", "is", False), {"status": "PASS"})
+    service.finish(service.reserve(key, "IS", "is"), {"status": "PASS"})
     for i in range(2):
-        service.finish(service.reserve(key, "Test", str(i), False), {"status": "FAIL"})
+        service.finish(service.reserve(key, "Test", str(i)), {"status": "FAIL"})
 
     def submit(request):
         try:
-            return service.reserve(key, "Test", request, False)
+            return service.reserve(key, "Test", request)
         except ValueError:
             return None
 

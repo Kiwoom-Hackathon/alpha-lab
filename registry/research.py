@@ -10,7 +10,6 @@ import pandas as pd
 
 from backtest.engine import ENGINE, PERIODS, eligible_mask, run_backtest
 from backtest.metrics import aggregate, random_controls, diagnostics, control_bounds
-from backtest.sample import sample_market
 from contracts import BacktestConfig
 from data.market import load_market
 from data import prep
@@ -54,9 +53,7 @@ def research_version():
     return version
 
 
-def read_market(period, demo):
-    if demo:
-        return sample_market(period)
+def read_market(period):
     start, end = PERIODS[period]
     frame = load_market("2014-01-01", end)
     if (
@@ -98,16 +95,15 @@ def read_market(period, demo):
     return frame
 
 
-def evaluate(spec, period, demo, pool, *, artifacts=None):
+def evaluate(spec, period, pool, *, artifacts=None):
     settings = load_policy()
     offsets = start_offsets(spec.rebalance_days, settings["start_splits"])
     cfg = BacktestConfig(
         period, settings["initial_cash"], 1.5, offsets, "mock", "hold", settings["seed"]
     )
-    frame = read_market(period, demo)
+    frame = read_market(period)
     if (
-        not demo
-        and spec.universe == "kospi"
+        spec.universe == "kospi"
         and frame.loc[frame.market == "KOSPI", "is_managed"].isna().all()
     ):
         return dict(
@@ -148,7 +144,7 @@ def evaluate(spec, period, demo, pool, *, artifacts=None):
     warnings = sorted({msg for run in runs + stress for msg in run.warnings})
     if any(r.orders.empty or not r.orders.filled_qty.sum() for r in runs):
         warnings.append("체결 자료 부족")
-    if not demo and (
+    if (
         frame.attrs.get("incomplete_status", False)
         or not {"halted", "liquidating"} <= set(frame)
         or frame[["halted", "liquidating"]].isna().any().any()
@@ -232,7 +228,7 @@ def evaluate(spec, period, demo, pool, *, artifacts=None):
         **control_bounds(controls, summary["net_return"]),
         **compare_pool(excess, pool["series"]),
     )
-    if not demo and any(
+    if any(
         item["data_version"] != result["data_version"] for item in pool["items"]
     ):
         warnings.append("공용 풀 데이터 버전 불일치")

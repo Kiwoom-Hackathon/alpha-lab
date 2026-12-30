@@ -31,7 +31,6 @@ aside {
 .row,
 .steps,
 .chips,
-.sample,
 header,
 .hint,
 .foot,
@@ -166,20 +165,6 @@ button.primary {
 button.primary:hover:not(:disabled) {
   background: #a93620;
 }
-.switch {
-  display: flex;
-  padding: 4px;
-  border: 1px solid var(--edge);
-  background: #e6e9ee;
-  border-radius: 10px;
-}
-.switch button {
-  background: none;
-  border: 0;
-  color: var(--muted);
-  padding: 8px 14px;
-}
-.switch .on,
 button.on {
   color: #192230;
   background: #ffffff;
@@ -250,27 +235,10 @@ article {
 .empty h3 {
   color: #192230;
 }
-.sample {
-  background: #f6f7f9;
-  border: 1px solid #edeff3;
-  border-radius: 10px;
-  padding: 17px 20px;
-  color: #202937;
-}
-.sample div,
 .draft div {
   flex: 1;
   min-width: 0;
   text-align: left;
-}
-.sample p {
-  margin: 3px 0 0;
-  font-size: 13px;
-}
-.sample button {
-  color: #303945;
-  background: #ffffff;
-  border-color: #dce0e7;
 }
 .draft {
   background: transparent;
@@ -432,7 +400,6 @@ svg {
   stroke-width: 1.7;
 }
 nav .sel,
-.switch .on,
 button.on {
   box-shadow: 0 2px 6px #1c24310a;
 }
@@ -448,10 +415,6 @@ select {
 }
 button {
   white-space: nowrap;
-}
-.switch button {
-  min-height: 34px;
-  border-radius: 7px;
 }
 select {
   appearance: none;
@@ -517,9 +480,6 @@ pre {
 }
 .draft svg {
   color: var(--muted);
-}
-.sample {
-  margin-top: 14px;
 }
 .hint {
   padding: 0 8px;
@@ -595,8 +555,7 @@ tr:hover {
   main {
     padding: 22px 14px;
   }
-  header,
-  .sample {
+  header {
     flex-wrap: wrap;
     gap: 10px;
   }
@@ -605,12 +564,6 @@ tr:hover {
   }
   article {
     padding: 15px;
-  }
-  .sample > svg {
-    display: none;
-  }
-  .sample {
-    padding: 12px;
   }
   .grid2,
   .metrics {
@@ -654,23 +607,11 @@ tr:hover {
     display: block;
     margin: 5px 0 0;
   }
-  .sample div {
-    flex-basis: 100%;
-  }
-  .sample button {
-    width: 100%;
-  }
   .row input:not([type="checkbox"]) {
     width: 100%;
   }
   header h1 {
     font-size: 25px;
-  }
-  header .switch {
-    width: 100%;
-  }
-  .switch button {
-    flex: 1;
   }
   .foot {
     display: none;

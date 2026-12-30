@@ -129,7 +129,7 @@ def test_candidate_output_contains_no_test_details(
         np.arange(262) * 0.001, index=pd.bdate_range("2019-01-01", "2020-01-01")
     )
     service.finish(
-        service.reserve(key, "IS", "first", False),
+        service.reserve(key, "IS", "first"),
         {
             **meta,
             "excess": dict(zip(s.index.strftime("%Y-%m-%d"), s.tolist())),
@@ -137,7 +137,7 @@ def test_candidate_output_contains_no_test_details(
         },
     )
     service.finish(
-        service.reserve(key, "Test", "second", False),
+        service.reserve(key, "Test", "second"),
         {**meta, "secret": "internal detail"},
     )
     candidate = service.history()[0]["candidate"]

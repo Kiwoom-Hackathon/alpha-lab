@@ -44,12 +44,9 @@ class Run(Input):
     draft: str
     request: str
     period: str
-    demo: bool
 
 
-def snapshot(demo=False, *, strict=False, refresh=False):
-    if demo:
-        return {"items": [], "series": {}, "commit": "synthetic"}
+def snapshot(*, strict=False, refresh=False):
     from registry import pool
 
     if refresh:
@@ -178,13 +175,12 @@ def install(app, drafts):
         research.approve(a.draft, a.version)
         return {"approved": True}
 
-    def execute(key, spec, period, demo, pool):
+    def execute(key, spec, period, pool):
         with worker:
             try:
                 result = evaluate(
                     spec,
                     period,
-                    demo,
                     pool,
                     artifacts=drafts.path.parent / "runs" / key,
                 )
@@ -199,43 +195,41 @@ def install(app, drafts):
 
     @router.post("/run")
     def submit(r: Run, tasks: BackgroundTasks):
-        if not r.demo and progress["status"] != "done":
+        if progress["status"] != "done":
             raise HTTPException(409, "데이터 준비가 끝난 뒤 실행하세요.")
         with research.db() as db:
             previous = db.execute(
-                "SELECT id FROM runs WHERE author=? AND request=? AND draft=? AND period=? AND demo=?",
-                (research.author, r.request, r.draft, r.period, r.demo),
+                "SELECT id FROM runs WHERE author=? AND request=? AND draft=? AND period=? AND demo=0",
+                (research.author, r.request, r.draft, r.period),
             ).fetchone()
             if previous:
                 return {"id": previous["id"]}
             spec = parse_spec(json.loads(research.draft(db, r.draft)["spec"]))
-            source = research.latest_is(db, r.draft, r.demo)
+            source = research.latest_is(db, r.draft)
         if r.period not in ("IS", "Test"):
             raise ValueError("지원하지 않는 평가 구간")
-        pool = snapshot(r.demo, strict=r.period == "Test", refresh=True)
+        pool = snapshot(strict=r.period == "Test", refresh=True)
         if r.period == "Test":
             if not source or source["status"] != "PASS":
                 raise ValueError("먼저 IS를 통과하세요")
             result = json.loads(source["result"])
-            if not r.demo:
-                if (
-                    result["criteria_version"] != CRITERIA
-                    or result["policy"] != load_policy()
-                    or result["data_version"] != research_version()
-                ):
-                    raise ValueError("버전이 변경되어 IS 재실행이 필요합니다")
-                from registry.pool import recheck
+            if (
+                result["criteria_version"] != CRITERIA
+                or result["policy"] != load_policy()
+                or result["data_version"] != research_version()
+            ):
+                raise ValueError("버전이 변경되어 IS 재실행이 필요합니다")
+            from registry.pool import recheck
 
-                recheck(result, pool, spec)
+            recheck(result, pool, spec)
         key = research.reserve(
             r.draft,
             r.period,
             r.request,
-            r.demo,
             source["id"] if r.period == "Test" else None,
         )
         if key:
-            tasks.add_task(execute, key, spec, r.period, r.demo, pool)
+            tasks.add_task(execute, key, spec, r.period, pool)
         return {"id": key}
 
     @router.get("/pool")

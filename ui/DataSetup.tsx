@@ -86,8 +86,7 @@ export function DataSetup({
           </p>
         ) : running ? (
           <p>
-            첫 수집에는 시간이 걸릴 수 있습니다. 가상 시세는 계속 이용할 수
-            있습니다.
+            첫 수집에는 시간이 걸릴 수 있습니다. 준비가 끝나면 실행할 수 있습니다.
           </p>
         ) : null}
       </article>

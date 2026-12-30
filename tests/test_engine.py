@@ -10,7 +10,7 @@ from backtest.engine import (
     limit_prices,
 )
 from backtest.metrics import summarize, aggregate
-from backtest.sample import sample_market
+from tests.sample import sample_market
 from contracts import parse_spec, BacktestConfig
 from expr import evaluate_expression
 
@@ -187,7 +187,7 @@ def test_is_with_delisted_random_member(monkeypatch, strategy_payload):
         dict(strategy_payload, expression="rank(op_income)", rebalance_days=40)
     )
     result = research.evaluate(
-        spec, "IS", False, dict(series={}, items=[], commit="a" * 40)
+        spec, "IS", dict(series={}, items=[], commit="a" * 40)
     )
     json.dumps(result, allow_nan=False)
     assert len(result["annual"]) == 7
