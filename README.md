@@ -86,7 +86,7 @@ npm --prefix ui run dev
 
 ### 이력이 끊긴 종목의 회수액
 
-`status.parquet`까지 만든 뒤 `.venv/bin/python -m data.recoveries`를 실행하면, 합병·주식교환으로 사라진 보통주를 마지막 종가로 회수하는 `data/processed/recoveries.parquet`가 만들어진다. 팀 배포본에는 이미 들어 있다. 이 파일에 없는 종목은 상장폐지나 코드 분리 시 실제 전략은 전액 손실로, 무작위 비교군은 가격 유지와 전액 손실 두 가지로 평가한다. 단절 당일 이미 확인된 회수액만 넣는다. 열은 `date`(기존 코드가 사라진 첫 거래일, timestamp), `code`(이전 내부 코드 문자열), `recovery_return`(주당 회수액 / 마지막 종가 − 1, 실수)이다. 예를 들어 마지막 종가의 40%를 회수했다면 −0.6이다. 나중에 알게 된 금액을 소급하지 않는다. 이 파일도 데이터 버전에 포함되므로 팀에서 동일하게 관리한다.
+`status.parquet`까지 만든 뒤 `.venv/bin/python -m data.recoveries`를 실행하면, 합병·주식교환으로 사라진 보통주를 마지막 종가로 회수하는 `data/processed/recoveries.parquet`가 만들어진다. 팀 배포본에는 이미 들어 있다. 이때 조회한 공시 제목은 `data/raw/status/recovery_titles.json.gz`에 저장되며 전처리 버전에는 영향을 주지 않는다. `recoveries.parquet`에 없는 종목은 상장폐지나 코드 분리 시 실제 전략은 전액 손실로, 무작위 비교군은 가격 유지와 전액 손실 두 가지로 평가한다. 단절 당일 이미 확인된 회수액만 넣는다. 열은 `date`(기존 코드가 사라진 첫 거래일, timestamp), `code`(이전 내부 코드 문자열), `recovery_return`(주당 회수액 / 마지막 종가 − 1, 실수)이다. 예를 들어 마지막 종가의 40%를 회수했다면 −0.6이다. 나중에 알게 된 금액을 소급하지 않는다. 이 파일도 데이터 버전에 포함되므로 팀에서 동일하게 관리한다.
 
 팀의 기준 파일을 검토할 때 `.venv/bin/python -m registry.calendar_export`로 IS 거래일만 출력한다. 누락된 거래일과 휴장일을 확인하고 승인한 JSON 배열을 `registry/is_sessions.json`으로 별도 코드 변경에 포함한다. 이 파일이 있으면 CI가 기간 내 날짜 전체를 대조한다. 없으면 IS 범위·주말·중복·정렬 및 공통 거래일 수까지 검사하며 휴장일과 누락일 전체를 확인할 수 없다.
 

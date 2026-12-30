@@ -1,7 +1,7 @@
 """합병·주식교환으로 사라진 종목의 회수액을 만든다.
 
-정리매매 없이 시세가 끝났고, 사라지기 전날까지 합병이나 주식교환·이전 공시가 나온 보통주는
-마지막 종가를 회수한 것으로 본다. 그 밖의 종목은 넣지 않아 엔진이 전액 손실로 처리한다.
+정리매매 없이 시세가 끝났고, 사라지기 전날까지 나온 합병이나 주식교환·이전 결정이 철회되지 않은
+보통주는 마지막 종가를 회수한 것으로 본다. 그 밖의 종목은 넣지 않아 엔진이 전액 손실로 처리한다.
 전처리와 거래 상태 이력(status.parquet)을 먼저 만든다.
 
 사용: python -m data.recoveries
@@ -16,8 +16,43 @@ from data import common, corp_actions, prep
 
 FIRST_DAY = pd.Timestamp("2015-01-01")  # 평가 구간의 시작
 LAST_ROWS = 15  # 시세가 끝나기 전 정리매매를 찾는 행 수
-ABSORBED = re.compile(r"합병결정|합병종료|주식교환|주식이전|교환ㆍ이전")
+ABSORBED = {
+    "합병": re.compile(r"합병결정|합병종료"),
+    "교환": re.compile(r"주식교환|주식이전|교환ㆍ이전"),
+}
+RELATED = {"합병": re.compile(r"합병"), "교환": ABSORBED["교환"]}
+WITHDRAWN = re.compile(r"철회|취소|해제|해지|부결|무산|중단")
+# 무효·취소 소송과 매매거래정지 해제는 결정을 거둬들인 공시가 아니다.
+NOT_WITHDRAWN = re.compile(r"소송|무효|정지")
 COLUMNS = ["date", "code", "is_spac", "stock_kind", "isu_cd", "adj_unverified"]
+
+
+def title_path():
+    """전처리 뒤에 받는 공시라 전처리 버전에 들어가는 data/raw/dart 밖에 저장한다."""
+    return common.RAW_DIR / "status" / "recovery_titles.json.gz"
+
+
+def is_absorbed(filings) -> bool:
+    """[접수일, 제목] 목록에서 철회되지 않은 합병이나 주식교환·이전이 남아 있는가.
+
+    둘을 따로 본다. 같은 날의 순서는 알 수 없어 철회를 나중으로 보고,
+    철회 뒤에 나온 정정·첨부 공시는 새 결정으로 보지 않는다.
+    """
+    def withdrawn(title):
+        return bool(WITHDRAWN.search(title)) and not NOT_WITHDRAWN.search(title)
+
+    ordered = sorted(filings, key=lambda filing: (filing[0], withdrawn(filing[1])))
+    for kind, evidence in ABSORBED.items():
+        valid = cancelled = False
+        for _, title in ordered:
+            if withdrawn(title):
+                if RELATED[kind].search(title):
+                    valid, cancelled = False, True
+            elif evidence.search(title) and not (cancelled and title.startswith("[")):
+                valid, cancelled = True, False
+        if valid:
+            return True
+    return False
 
 
 def build(market: pd.DataFrame, status: pd.DataFrame, titles) -> pd.DataFrame:
@@ -41,7 +76,7 @@ def build(market: pd.DataFrame, status: pd.DataFrame, titles) -> pd.DataFrame:
     gone = gone[gone["date"] >= FIRST_DAY]
 
     found = titles(list(zip(gone["isu_cd"], gone["date"])))
-    absorbed = np.array([any(ABSORBED.search(title) for _, title in found.get(key, []))
+    absorbed = np.array([is_absorbed(found.get(key, []))
                          for key in zip(gone["isu_cd"], gone["date"])], dtype=bool)
     out = gone[absorbed].reset_index()[["date", "code"]].assign(recovery_return=0.0)
     return out.sort_values(["date", "code"], ignore_index=True)
@@ -50,7 +85,7 @@ def build(market: pd.DataFrame, status: pd.DataFrame, titles) -> pd.DataFrame:
 def main():
     market = prep.load("2014-01-01", common.LAST_ALLOWED, COLUMNS[2:])
     status = pd.read_parquet(prep.OUT_DIR / "status.parquet")
-    out = build(market, status, corp_actions.title_lookup)
+    out = build(market, status, lambda events: corp_actions.title_lookup(events, title_path()))
     path = prep.OUT_DIR / "recoveries.parquet"
     tmp = path.with_name(path.name + ".tmp")
     out.to_parquet(tmp, index=False)
