@@ -2,6 +2,7 @@ from uuid import uuid4
 import pandas as pd
 import numpy as np
 import pytest
+from backtest.engine import ENGINE
 from registry.pool import write_pair, validate, read_pair
 
 
@@ -19,7 +20,7 @@ def item():
         buffer_ratio=1.5,
         schema_version="1",
         data_version="a" * 12,
-        engine_version="3",
+        engine_version=ENGINE,
         criteria_version="4",
         config_version="2",
         pool_commit="a" * 40,
@@ -120,7 +121,7 @@ def test_candidate_output_contains_no_test_details(
     meta = dict(
         status="PASS",
         criteria_version="4",
-        engine_version="3",
+        engine_version=ENGINE,
         data_version="a" * 12,
         policy=pool.load_policy(),
     )

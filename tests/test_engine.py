@@ -7,6 +7,7 @@ from backtest.engine import (
     eligible_mask,
     trade,
     price_limit,
+    limit_prices,
 )
 from backtest.metrics import summarize, aggregate
 from backtest.sample import sample_market
@@ -25,6 +26,38 @@ def test_cost_and_buffer():
     assert summarize(pd.Series([0, 0.2, -0.25, 110 / 90 - 1]))["mdd"] == pytest.approx(
         -0.25
     )
+
+
+@pytest.mark.parametrize("base,day,market,expected", [
+    (10000, "2015-06-12", "KOSPI", (8500, 11500)),
+    (10000, "2015-06-15", "KOSPI", (7000, 13000)),
+    (9990, "2020-01-02", "KOSPI", (7000, 12950)),     # 상한가가 기준가의 +29.6%
+    (9990, "2023-01-25", "KOSPI", (7000, 12980)),     # 새 호가 단위
+    (99900, "2020-01-02", "KOSPI", (70000, 129500)),
+    (99900, "2020-01-02", "KOSDAQ", (70000, 129800)),
+])
+def test_limit_prices_follow_tick_size(base, day, market, expected):
+    assert limit_prices(base, day, market) == expected
+
+
+@pytest.mark.parametrize("side", ["buy", "sell"])
+def test_open_at_rounded_limit_is_not_filled(strategy_payload, side):
+    m = sample_market("IS")
+    m = m[m.date < "2015-04-01"].copy()
+    cfg = BacktestConfig("IS", 100000000, 1.5, (0,), "mock", "hold", 42)
+    spec = parse_spec(strategy_payload)
+    mask = eligible_mask(m, "all")
+    scores = evaluate_expression(spec.expression, m, mask)
+    first = run_backtest(spec, m, scores, mask, cfg).orders
+    order = first[(first.side == side) & (first.filled_qty > 0)].iloc[0]
+    row = (m.code == order.code) & (m.date == order.trade_date)
+    limit = limit_prices(9990, order.trade_date, m.loc[row, "market"].iloc[0])
+    m.loc[row, "base_price"] = 9990.0
+    for price, reason in ((limit[side == "buy"], "가격제한폭"), (9990, "")):
+        m.loc[row, "raw_open"] = float(price)
+        orders = run_backtest(spec, m, scores, mask, cfg).orders
+        found = orders[(orders.code == order.code) & (orders.trade_date == order.trade_date)].iloc[0]
+        assert found.reason == reason and bool(found.filled_qty) == (not reason)
 
 
 def test_engine(strategy_payload):

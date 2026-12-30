@@ -10,7 +10,7 @@ from .metrics import summarize, trade_dependence
 
 PERIODS = {"IS": ("2015-01-01", "2021-12-31"), "Test": ("2022-01-01", "2024-12-31")}
 COSTS = {"mock": (0.0035, 0.0005), "live": (0.00015, 0.0005), "stress": (0.0035, 0.005)}
-ENGINE = "3"
+ENGINE = "4"
 
 
 def eligible_mask(market, universe, status_history=None):
@@ -22,6 +22,8 @@ def eligible_mask(market, universe, status_history=None):
         )
         for c in ("is_managed", "halted", "liquidating"):
             m[c] = statuses[c].array
+    m = m.copy(deep=False)
+    m.attrs = {}  # pandas deep-copies attrs on every operation
     median = m.groupby("code").value.transform(lambda s: s.rolling(60).median())
     rank = m.groupby("date").mcap.rank(method="first", ascending=False)
     selected = {
@@ -57,6 +59,31 @@ def price_limit(day):
     return 0.15 if pd.Timestamp(day) < pd.Timestamp("2015-06-15") else 0.30
 
 
+def tick_size(price, day, market):
+    """호가 단위. 2023-01-25에 두 시장이 같은 새 단위로 바뀌었다."""
+    if pd.Timestamp(day) >= pd.Timestamp("2023-01-25"):
+        steps = ((2000, 1), (5000, 5), (20000, 10), (50000, 50), (200000, 100), (500000, 500))
+        top = 1000
+    elif market == "KOSDAQ":
+        steps, top = ((1000, 1), (5000, 5), (10000, 10), (50000, 50)), 100
+    else:
+        steps = ((1000, 1), (5000, 5), (10000, 10), (50000, 50), (100000, 100), (500000, 500))
+        top = 1000
+    return next((tick for bound, tick in steps if price < bound), top)
+
+
+def limit_prices(base, day, market):
+    """(하한가, 상한가). 변동폭과 가격을 호가 단위에 맞추므로 폭이 30%보다 좁을 수 있다."""
+    tick = tick_size(base, day, market)
+    width = math.floor(base * price_limit(day) / tick + 1e-9) * tick
+    low, high = base - width, base + width
+    low_tick, high_tick = (tick_size(p, day, market) for p in (low, high))
+    return (
+        math.ceil(low / low_tick - 1e-9) * low_tick,
+        math.floor(high / high_tick + 1e-9) * high_tick,
+    )
+
+
 def trade(price, qty, side, costs, exempt=False):
     rate, slip = COSTS[costs]
     buy = side == "buy"
@@ -79,10 +106,11 @@ def run_backtest(spec, market, scores, eligible, config, *, offset=None):
     m = market.assign(
         score=scores.alpha_score.where(eligible), allowed=eligible
     ).sort_values(["date", "code"])
+    m.attrs = {}  # pandas deep-copies attrs on every operation
     m["heat"] = m.value / m.groupby("code").value.transform(
         lambda s: s.shift().rolling(20).mean()
     )
-    m["factor"] = m.groupby("code").adj_factor.transform(lambda s: s / s.shift())
+    m["factor"] = m.adj_factor / m.groupby("code").adj_factor.shift()
     m["bench"] = m.ret.where(m.groupby("code").allowed.shift().eq(True))
     m = m[m.date.between(start, end)]
     first = m.loc[m.score.notna(), "date"].min()
@@ -179,10 +207,10 @@ def run_backtest(spec, market, scores, eligible, config, *, offset=None):
                     reason = "관리종목"
                 elif not row.base_price > 0:
                     reason = "기준가 누락"
-                elif (row.raw_open / row.base_price - 1) * (
-                    1 if side == "buy" else -1
-                ) >= price_limit(date) - 1e-10:
-                    reason = "가격제한폭"
+                else:
+                    low, high = limit_prices(row.base_price, date, row.market)
+                    if row.raw_open >= high if side == "buy" else row.raw_open <= low:
+                        reason = "가격제한폭"
                 qty = held[c] if side == "sell" else 0
                 if not reason and side == "buy":
                     unit = -trade(row.raw_open, 1, side, config.cost_version)[0]
