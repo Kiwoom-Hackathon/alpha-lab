@@ -7,7 +7,6 @@ import {
   ChartNoAxesCombined,
   ClipboardCheck,
   ArrowRight,
-  BookOpen,
   Check,
   ChevronRight,
   Database,
@@ -56,6 +55,7 @@ type Draft = {
 };
 type CheckResult = { value: number | null; status: string; rule: string };
 type Run = {
+  progress?: { stage: string; done: number; total: number } | null;
   id: string;
   period: string;
   status: string;
@@ -63,7 +63,6 @@ type Run = {
   created: string;
   author: string;
   source: string;
-  demo: boolean | number;
   used: number;
   current: boolean;
   candidate: string;
@@ -131,15 +130,6 @@ const blank: Spec = {
   unsupported: [],
   universe_reason: "전체 시장",
   rebalance_reason: "20거래일마다 재평가",
-};
-const example = {
-  ...blank,
-  intent: "영업이익 상위 기업",
-  expression: "rank(op_income)",
-  explanation: "영업이익이 높은 종목부터 20개를 선택합니다.",
-  horizon_type: "fundamental_risk",
-  rebalance_days: 40,
-  rebalance_reason: "40거래일마다 재평가",
 };
 let token = "";
 async function api(path: string, body?: unknown) {
@@ -331,6 +321,26 @@ function Details({ run, other }: { run: Run; other?: Run }) {
     </>
   );
 }
+function RunProgress({ run }: { run: Run }) {
+  const p = run.progress;
+  const label = `${run.period} · ${run.spec.intent}`;
+  return (
+    <section className="run-progress" aria-label="백테스트 진행 상황">
+      <div className="row">
+        <strong title={label}>{label}</strong>
+        <span>{p ? `${Math.floor((100 * p.done) / p.total)}%` : "대기 중"}</span>
+      </div>
+      <progress
+        aria-label={label}
+        aria-valuetext={p ? `${p.total}개 작업 중 ${p.done}개 완료` : "대기 중"}
+        value={p?.done}
+        max={p?.total}
+      />
+      <div role="status">{p?.stage ?? "실행 순서를 기다리고 있습니다."}</div>
+    </section>
+  );
+}
+
 function App() {
   const [job, setJob] = useState<ImportState>({
     status: "idle",
@@ -343,8 +353,7 @@ function App() {
     [runs, setRuns] = useState<Run[]>([]),
     [ready, setReady] = useState(false),
     [author, setAuthor] = useState("");
-  const [demo, simulate] = useState(true),
-    [selected, select] = useState(""),
+  const [selected, select] = useState(""),
     [edit, editSpec] = useState<Spec | null>(null),
     [busy, working] = useState(false),
     [error, fail] = useState(""),
@@ -365,11 +374,10 @@ function App() {
     ),
   );
   const draft = drafts.find((d) => d.id === selected);
-  const history = runs.filter((r) => r.draft === selected && !!r.demo === demo);
+  const history = runs.filter((r) => r.draft === selected);
   const last = history.find((r) => r.period === "IS"),
     test = history.find((r) => r.source === last?.id && r.period === "Test");
-  // 가상 시세는 서버가 버전을 다시 검사하지 않는다.
-  const outdated = last?.status === "PASS" && !demo && !last.current;
+  const outdated = last?.status === "PASS" && !last.current;
   const active = runs.some((r) => r.status === "RUNNING");
   async function refresh() {
     const v = await api("state");
@@ -432,10 +440,10 @@ function App() {
   }
   function submit(period: string) {
     action(async () => {
-      const key = ["run", selected, period, demo].join(":");
+      const key = ["run", selected, period].join(":");
       const request = sessionStorage.getItem(key) || crypto.randomUUID();
       sessionStorage.setItem(key, request);
-      await api("run", { request, draft: selected, period, demo });
+      await api("run", { request, draft: selected, period });
       sessionStorage.removeItem(key);
       await refresh();
     });
@@ -595,20 +603,7 @@ function App() {
               }
             </p>
           </div>
-          {tab === 0 ? (
-            <div className="switch">
-              {["가상 시세", "실데이터"].map((x, i) => (
-                <button
-                  key={x}
-                  onClick={() => simulate(!i)}
-                  aria-pressed={demo === !i}
-                  className={demo === !i ? "on" : ""}
-                >
-                  {x}
-                </button>
-              ))}
-            </div>
-          ) : (
+          {tab !== 0 && (
             <button
               onClick={() => action(tab === 2 ? () => sync(true) : refresh)}
             >
@@ -623,13 +618,16 @@ function App() {
           </p>
         )}
         {notice && <p>{notice}</p>}
+        {runs
+          .filter((r) => r.status === "RUNNING")
+          .map((r) => <RunProgress key={r.id} run={r} />)}
         {tab === 3 && <DataSetup job={job} ready={ready} />}
         {tab === 0 && (
           <>
-            {!demo && ready && !job.hasStatus && (
+            {ready && !job.hasStatus && (
               <p className="warn">status.parquet이 없어 관리종목 여부가 미확인인 코스피 종목은 제외됩니다. 정식 통과에는 거래 상태 이력이 필요합니다.</p>
             )}
-            {!demo && !ready && (
+            {!ready && (
               <p className="warn">
                 {job.status === "running"
                   ? "데이터를 준비하고 있습니다."
@@ -743,18 +741,6 @@ function App() {
                         </p>
                       </div>
                     )}
-                    {demo && (
-                      <div className="sample">
-                        <BookOpen size={21} />
-                        <div>
-                          <b>예제 전략으로 시작하기</b>
-                          <p>영업이익 상위 20종목 · 40거래일마다 재평가</p>
-                        </div>
-                        <button onClick={() => editSpec(example)}>
-                          예제 열기 <ArrowRight size={15} />
-                        </button>
-                      </div>
-                    )}
                   </>
                 ) : (
                   <>
@@ -818,7 +804,7 @@ function App() {
                                 ? ""
                                 : "primary"
                             }
-                            disabled={busy || active || (!demo && !ready)}
+                            disabled={busy || active || !ready}
                             onClick={() => submit("IS")}
                           >
                             {active
@@ -839,6 +825,7 @@ function App() {
                               disabled={
                                 busy ||
                                 active ||
+                                !ready ||
                                 last.used >= 3 ||
                                 test?.status === "PASS"
                               }
@@ -861,9 +848,7 @@ function App() {
             )}
             <p className="hint">
               <Database size={14} />
-              {demo
-                ? "가상 데이터 전용 · 실험 횟수 별도 집계 · 공용 등록 불가"
-                : "실데이터 · 개인별 동일 아이디어 Test 최대 3회"}
+              실데이터 · 개인별 동일 아이디어 Test 최대 3회
             </p>
           </>
         )}
@@ -931,7 +916,6 @@ function App() {
                   header: "전략",
                   cell: ({ row: { original: r } }) => (
                     <button className="link" onClick={() => show(r)}>
-                      {r.demo ? "[가상] " : ""}
                       {r.spec.intent}
                     </button>
                   ),
@@ -973,7 +957,6 @@ function App() {
               <button
                 onClick={() => {
                   open(detail.draft);
-                  simulate(!!detail.demo);
                   editSpec(detail.spec);
                 }}
               >

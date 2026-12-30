@@ -12,6 +12,13 @@ import sys,uvicorn
 from pathlib import Path
 from fastapi.staticfiles import StaticFiles
 from translator.server import create_app
+from tests.sample import sample_market
+from registry import research, pool
+from ui import api, ingest
+research.read_market = sample_market
+api.research_version = pool.research_version = lambda: "synthetic-1"
+api.snapshot = lambda **kwargs: {"items": [], "series": {}, "commit": "a"*40}
+ingest.cache_issue = lambda _: None
 app=create_app(Path(sys.argv[1])/"test.db", auto_prepare=False)
 app.router.routes.pop()
 app.mount("/", StaticFiles(directory="ui/dist",html=True))
@@ -63,12 +70,23 @@ try {
   );
   await page.setViewportSize({ width: 1330, height: 850 });
   await click("시뮬레이션");
-  await click("예제 열기");
+  assert.equal(await page.getByText("가상 시세").count(), 0);
+  await click("직접 입력");
+  await page.getByLabel("전략 이름과 의도").fill("승인 흐름 확인");
+  await page.getByLabel("수식 설명").fill("영업이익 순위");
+  await page.locator(".monaco-editor").first().click();
+  await page.keyboard.insertText("rank(op_income)");
   await click("검증 후 초안 저장");
   await click("조건 확인 및 승인");
+  const run = page.waitForRequest((req) => req.url().endsWith("/api/run"));
   await click("IS 실행");
+  assert(!("demo" in (await run).postDataJSON()));
+  const progress = page.getByRole("progressbar", { name: /IS · 승인 흐름 확인/ });
+  await progress.waitFor();
+  await page.waitForFunction(() => document.querySelector(".run-progress progress")?.value > 0);
   await page.getByText("IS 결과", { exact: true }).waitFor({ timeout: 90000 });
   await page.getByText("2015-01-01 – 2021-12-31").waitFor({ timeout: 15000 });
+  assert.equal(await progress.count(), 0);
   await click("Test 제출 0/3");
   await page
     .getByText("Test 제출 1/3", { exact: true })
@@ -86,8 +104,7 @@ try {
   await page.locator("tbody tr").first().waitFor();
   assert.equal(await page.locator("tbody tr").count(), 2);
   await click("알파풀");
-  await click("내 등록 대기 0");
-  await page.getByText("내보낼 실데이터 후보가 없습니다.").waitFor();
+  await click("내 등록 대기 1");
   await page.setViewportSize({ width: 390, height: 844 });
   await click("시뮬레이션");
   assert(

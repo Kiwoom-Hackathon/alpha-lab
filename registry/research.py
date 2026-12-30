@@ -10,7 +10,6 @@ import pandas as pd
 
 from backtest.engine import ENGINE, PERIODS, eligible_mask, run_backtest
 from backtest.metrics import aggregate, random_controls, diagnostics, control_bounds
-from backtest.sample import sample_market
 from contracts import BacktestConfig
 from data.market import load_market
 from data import prep
@@ -54,9 +53,7 @@ def research_version():
     return version
 
 
-def read_market(period, demo):
-    if demo:
-        return sample_market(period)
+def read_market(period):
     start, end = PERIODS[period]
     frame = load_market("2014-01-01", end)
     if (
@@ -98,16 +95,27 @@ def read_market(period, demo):
     return frame
 
 
-def evaluate(spec, period, demo, pool, *, artifacts=None):
+def evaluate(spec, period, pool, *, artifacts=None, on_progress=None):
     settings = load_policy()
     offsets = start_offsets(spec.rebalance_days, settings["start_splits"])
     cfg = BacktestConfig(
         period, settings["initial_cash"], 1.5, offsets, "mock", "hold", settings["seed"]
     )
-    frame = read_market(period, demo)
+    variants = list(adjacent_windows(spec.expression)) if period == "IS" else []
+    count = len(offsets)
+    # Count completed operations, not elapsed time. Test skips IS diagnostics.
+    total = 3 + 2 * count  # load, score, two sets of runs, summary
+    if period == "IS":
+        total += count + 2 + len(variants) * count  # controls, diagnostics, sensitivity, final checks
+
+    def report(done, stage):
+        if on_progress is not None:
+            on_progress(dict(stage=stage, done=done, total=total))
+
+    report(0, "시장 데이터 불러오는 중")
+    frame = read_market(period)
     if (
-        not demo
-        and spec.universe == "kospi"
+        spec.universe == "kospi"
         and frame.loc[frame.market == "KOSPI", "is_managed"].isna().all()
     ):
         return dict(
@@ -115,6 +123,7 @@ def evaluate(spec, period, demo, pool, *, artifacts=None):
             criteria_version=CRITERIA,
             message="코스피 관리종목 이력이 없습니다. data/processed/status.parquet을 확인하세요.",
         )
+    report(1, "종목 선별 및 점수 계산")
     flags = eligible_mask(frame, spec.universe)
     scores = evaluate_expression(
         spec.expression, frame, flags, neutralize=spec.neutralize
@@ -129,13 +138,16 @@ def evaluate(spec, period, demo, pool, *, artifacts=None):
                 f"{', '.join(map(str, short))}거래일의 신호일과 체결일을 확보할 수 없습니다."
             ),
         )
-    runs = [run_backtest(spec, frame, scores, flags, cfg, offset=i) for i in offsets]
-    stress = [
-        run_backtest(
-            spec, frame, scores, flags, replace(cfg, cost_version="stress"), offset=i
-        )
-        for i in offsets
-    ]
+    def simulate(config, label, start):
+        results = []
+        for i, offset in enumerate(offsets):
+            report(start + i, f"{label} · 시작일 {i + 1}/{count}")
+            results.append(run_backtest(spec, frame, scores, flags, config, offset=offset))
+        return results
+
+    runs = simulate(cfg, "기본 백테스트", 2)
+    stress = simulate(replace(cfg, cost_version="stress"), "거래비용 스트레스 테스트", 2 + count)
+    report(2 + 2 * count, "실행 기록 저장 및 결과 집계")
     if artifacts:
         artifacts.mkdir(parents=True, exist_ok=False)
         for run in runs + stress:
@@ -148,7 +160,7 @@ def evaluate(spec, period, demo, pool, *, artifacts=None):
     warnings = sorted({msg for run in runs + stress for msg in run.warnings})
     if any(r.orders.empty or not r.orders.filled_qty.sum() for r in runs):
         warnings.append("체결 자료 부족")
-    if not demo and (
+    if (
         frame.attrs.get("incomplete_status", False)
         or not {"halted", "liquidating"} <= set(frame)
         or frame[["halted", "liquidating"]].isna().any().any()
@@ -196,34 +208,33 @@ def evaluate(spec, period, demo, pool, *, artifacts=None):
         .mean(axis=1)
         .dropna()
     )
-    controls = np.mean(
-        [
-            random_controls(frame, flags, r, settings["repeats"], cfg.seed + i)
-            for i, r in enumerate(runs)
-        ],
-        axis=0,
-    )
+    samples = []
+    for i, run in enumerate(runs):
+        report(3 + 2 * count + i, f"무작위 비교군 계산 · 시작일 {i + 1}/{count}")
+        samples.append(random_controls(frame, flags, run, settings["repeats"], cfg.seed + i))
+    controls = np.mean(samples, axis=0)
+    report(3 + 3 * count, "성과 지표 계산")
     if not np.isfinite(controls).all():
         warnings.append("무작위 비교군 시세 또는 후보 부족")
     summary.update(diagnostics(frame, scores, excess))
     sensitivity = {}
-    for expression in adjacent_windows(spec.expression):
+    for j, expression in enumerate(variants):
+        start = 4 + 3 * count + j * count
+        label = f"기간 민감도 검사 {j + 1}/{len(variants)}"
+        report(start, label)
         alternate = evaluate_expression(
             expression, frame, flags, neutralize=spec.neutralize
         )
         try:
-            sensitivity[expression] = float(
-                np.mean(
-                    [
-                        run_backtest(
-                            spec, frame, alternate, flags, cfg, offset=i
-                        ).summary["net_excess"]
-                        for i in offsets
-                    ]
-                )
-            )
+            returns = []
+            for i, offset in enumerate(offsets):
+                report(start + i, f"{label} · 시작일 {i + 1}/{count}")
+                run = run_backtest(spec, frame, alternate, flags, cfg, offset=offset)
+                returns.append(run.summary["net_excess"])
+            sensitivity[expression] = float(np.mean(returns))
         except ValueError:
             sensitivity[expression] = None
+    report(total - 1, "알파풀 상관 분석 및 최종 판정")
     summary.update(
         sensitivity=sensitivity,
         years=len(annual),
@@ -232,7 +243,7 @@ def evaluate(spec, period, demo, pool, *, artifacts=None):
         **control_bounds(controls, summary["net_return"]),
         **compare_pool(excess, pool["series"]),
     )
-    if not demo and any(
+    if any(
         item["data_version"] != result["data_version"] for item in pool["items"]
     ):
         warnings.append("공용 풀 데이터 버전 불일치")

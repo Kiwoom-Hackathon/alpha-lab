@@ -68,27 +68,27 @@ class Research:
             )
             db.execute("UPDATE drafts SET status='approved' WHERE id=?", (key,))
 
-    def reserve(self, key, period, request, demo, source=None):
+    def reserve(self, key, period, request, source=None):
         with self.db(True) as db:
             old = db.execute(
                 "SELECT * FROM runs WHERE author=? AND request=?",
                 (self.author, request),
             ).fetchone()
             if old:
-                if (old["draft"], old["period"], old["demo"]) != (key, period, demo):
+                if (old["draft"], old["period"], old["demo"]) != (key, period, 0):
                     raise ValueError("요청 ID 충돌")
                 return None
             row = self.draft(db, key)
             if row["status"] != "approved" or period not in ("IS", "Test"):
                 raise ValueError("승인된 전략만 실행할 수 있습니다")
             if db.execute(
-                "SELECT 1 FROM runs WHERE draft=? AND demo=? AND status='RUNNING'",
-                (key, demo),
+                "SELECT 1 FROM runs WHERE draft=? AND demo=0 AND status='RUNNING'",
+                (key,),
             ).fetchone():
                 raise ValueError("이미 실행 중입니다")
             slot = None
             if period == "Test":
-                run = self.latest_is(db, key, demo)
+                run = self.latest_is(db, key)
                 if (
                     not run
                     or run["status"] != "PASS"
@@ -99,8 +99,8 @@ class Research:
                 slot = (
                     1
                     + db.execute(
-                        "SELECT count(slot) FROM runs WHERE idea=? AND author=? AND demo=?",
-                        (row["idea_id"], self.author, demo),
+                        "SELECT count(slot) FROM runs WHERE idea=? AND author=? AND demo=0",
+                        (row["idea_id"], self.author),
                     ).fetchone()[0]
                 )
                 if slot > 3:
@@ -108,14 +108,13 @@ class Research:
             rid = str(uuid4())
             db.execute(
                 """INSERT INTO runs(id,author,draft,idea,period,demo,slot,request,status,source)
-                        VALUES(?,?,?,?,?,?,?,?,'RUNNING',?)""",
+                        VALUES(?,?,?,?,?,0,?,?,'RUNNING',?)""",
                 (
                     rid,
                     self.author,
                     key,
                     row["idea_id"],
                     period,
-                    demo,
                     slot,
                     request,
                     source,
@@ -123,11 +122,11 @@ class Research:
             )
             return rid
 
-    def latest_is(self, db, key, demo):
+    def latest_is(self, db, key):
         return db.execute(
-            """SELECT * FROM runs WHERE draft=? AND author=? AND demo=?
+            """SELECT * FROM runs WHERE draft=? AND author=? AND demo=0
                              AND period='IS' ORDER BY rowid DESC LIMIT 1""",
-            (key, self.author, demo),
+            (key, self.author),
         ).fetchone()
 
     def finish(self, rid, result):
@@ -169,12 +168,12 @@ class Research:
     def history(self):
         with self.db() as db:
             rows = db.execute(
-                """SELECT r.id,r.period,r.demo,r.created,r.draft,r.status,r.source,
+                """SELECT r.id,r.period,r.created,r.draft,r.status,r.source,
               d.version,d.spec,d.author,c.id candidate,c.created passed_at,
               CASE WHEN r.period='IS' THEN r.result END public_result,
               (SELECT count(slot) FROM runs t WHERE t.author=r.author AND t.idea=r.idea AND t.demo=r.demo) used
               FROM runs r JOIN drafts d ON d.id=r.draft LEFT JOIN candidates c ON c.test_run=r.id
-              WHERE r.author=? ORDER BY r.rowid DESC""",
+              WHERE r.author=? AND r.demo=0 ORDER BY r.rowid DESC""",
                 (self.author,),
             )
             output = []
@@ -204,7 +203,7 @@ class Research:
     def detail(self, rid):
         with self.db() as db:
             row = db.execute(
-                "SELECT result FROM runs WHERE id=? AND author=? AND period='IS'",
+                "SELECT result FROM runs WHERE id=? AND author=? AND demo=0 AND period='IS'",
                 (rid, self.author),
             ).fetchone()
             if not row:

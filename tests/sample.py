@@ -1,4 +1,4 @@
-"""Deterministic synthetic daily bars for isolated UI exercises."""
+"""Deterministic synthetic daily bars for isolated engine tests."""
 
 import numpy as np
 import pandas as pd
