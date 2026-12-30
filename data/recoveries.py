@@ -16,14 +16,15 @@ from data import common, corp_actions, prep
 
 FIRST_DAY = pd.Timestamp("2015-01-01")  # 평가 구간의 시작
 LAST_ROWS = 15  # 시세가 끝나기 전 정리매매를 찾는 행 수
+# 실제 결정이나 완료만 근거로 인정한다. 승인·안내처럼 낱말만 든 공시는 제외한다.
 ABSORBED = {
     "합병": re.compile(r"합병결정|합병종료"),
-    "교환": re.compile(r"주식교환|주식이전|교환ㆍ이전"),
+    "교환": re.compile(r"(?:주식교환|주식이전|교환ㆍ이전)결정|종료보고서\(주식.*(?:교환|이전)"),
 }
-RELATED = {"합병": re.compile(r"합병"), "교환": ABSORBED["교환"]}
+RELATED = {"합병": re.compile(r"합병"), "교환": re.compile(r"주식교환|주식이전|교환ㆍ이전")}
 WITHDRAWN = re.compile(r"철회|취소|해제|해지|부결|무산|중단")
-# 무효·취소 소송과 매매거래정지 해제는 결정을 거둬들인 공시가 아니다.
-NOT_WITHDRAWN = re.compile(r"소송|무효|정지")
+# 소송과 매매거래정지·해제는 결정도 철회도 아니므로 앞선 상태를 바꾸지 않는다.
+NEUTRAL = re.compile(r"소송|무효|정지")
 COLUMNS = ["date", "code", "is_spac", "stock_kind", "isu_cd", "adj_unverified"]
 
 
@@ -39,9 +40,10 @@ def is_absorbed(filings) -> bool:
     철회 뒤에 나온 정정·첨부 공시는 새 결정으로 보지 않는다.
     """
     def withdrawn(title):
-        return bool(WITHDRAWN.search(title)) and not NOT_WITHDRAWN.search(title)
+        return bool(WITHDRAWN.search(title))
 
-    ordered = sorted(filings, key=lambda filing: (filing[0], withdrawn(filing[1])))
+    ordered = sorted((filing for filing in filings if not NEUTRAL.search(filing[1])),
+                     key=lambda filing: (filing[0], withdrawn(filing[1])))
     for kind, evidence in ABSORBED.items():
         valid = cancelled = False
         for _, title in ordered:
