@@ -25,6 +25,21 @@ def load_policy():
     return json.loads(POLICY_PATH.read_text(encoding="utf-8"))
 
 
+def start_offsets(rebalance_days, splits):
+    """재평가 주기를 균등하게 나눈 시작일. 소수는 버리고 겹치는 날은 한 번만 쓴다."""
+    return tuple(sorted({i * rebalance_days // splits for i in range(splits)}))
+
+
+def short_paths(frame, scores, period, offsets):
+    """신호일과 다음 체결일을 확보하지 못하는 시작일. 엔진과 같이 첫 유효 점수일부터 센다."""
+    dates = frame.date[frame.date.between(*PERIODS[period])]
+    first = dates[scores.alpha_score.reindex(dates.index).notna()].min()
+    if pd.isna(first):
+        return [], 0  # 점수가 전혀 없으면 엔진이 오류로 알린다.
+    left = dates[dates >= first].nunique()
+    return [i for i in offsets if i + 2 > left], left
+
+
 def research_version():
     """Fingerprint the status file separately from the mandatory prep cache check."""
     version = prep.data_version()
@@ -85,7 +100,7 @@ def read_market(period, demo):
 
 def evaluate(spec, period, demo, pool, *, artifacts=None):
     settings = load_policy()
-    offsets = tuple(x for x in settings["offsets"] if x < spec.rebalance_days)
+    offsets = start_offsets(spec.rebalance_days, settings["start_splits"])
     cfg = BacktestConfig(
         period, settings["initial_cash"], 1.5, offsets, "mock", "hold", settings["seed"]
     )
@@ -104,6 +119,16 @@ def evaluate(spec, period, demo, pool, *, artifacts=None):
     scores = evaluate_expression(
         spec.expression, frame, flags, neutralize=spec.neutralize
     )
+    short, left = short_paths(frame, scores.where(flags), period, offsets)
+    if short:
+        return dict(
+            status="INCOMPLETE",
+            criteria_version=CRITERIA,
+            message=(
+                f"첫 유효 점수 이후 거래일이 {left}일뿐이라 시작일 "
+                f"{', '.join(map(str, short))}거래일의 신호일과 체결일을 확보할 수 없습니다."
+            ),
+        )
     runs = [run_backtest(spec, frame, scores, flags, cfg, offset=i) for i in offsets]
     stress = [
         run_backtest(

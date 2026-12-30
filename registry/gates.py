@@ -4,7 +4,7 @@ import math
 import numpy as np
 import pandas as pd
 
-CRITERIA = "3"
+CRITERIA = "4"
 
 
 def nw_t(series, lags):

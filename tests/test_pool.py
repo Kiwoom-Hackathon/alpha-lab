@@ -20,8 +20,8 @@ def item():
         schema_version="1",
         data_version="a" * 12,
         engine_version="3",
-        criteria_version="3",
-        config_version="1",
+        criteria_version="4",
+        config_version="2",
         pool_commit="a" * 40,
         is_period={"start": "2019-01-01", "end": "2020-01-01"},
         is_metrics={"net_excess": 0.1, "mdd": -0.1},
@@ -119,7 +119,7 @@ def test_candidate_output_contains_no_test_details(
     service.approve(key, 1)
     meta = dict(
         status="PASS",
-        criteria_version="3",
+        criteria_version="4",
         engine_version="3",
         data_version="a" * 12,
         policy=pool.load_policy(),

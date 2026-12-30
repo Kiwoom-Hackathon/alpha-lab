@@ -62,10 +62,10 @@
       "const": "3"
     },
     "criteria_version": {
-      "const": "3"
+      "const": "4"
     },
     "config_version": {
-      "const": "1"
+      "const": "2"
     },
     "schema_version": {
       "const": "1"
