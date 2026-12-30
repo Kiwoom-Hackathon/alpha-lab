@@ -81,8 +81,12 @@ try {
   const run = page.waitForRequest((req) => req.url().endsWith("/api/run"));
   await click("IS 실행");
   assert(!("demo" in (await run).postDataJSON()));
+  const progress = page.getByRole("progressbar", { name: /IS · 승인 흐름 확인/ });
+  await progress.waitFor();
+  await page.waitForFunction(() => document.querySelector(".run-progress progress")?.value > 0);
   await page.getByText("IS 결과", { exact: true }).waitFor({ timeout: 90000 });
   await page.getByText("2015-01-01 – 2021-12-31").waitFor({ timeout: 15000 });
+  assert.equal(await progress.count(), 0);
   await click("Test 제출 0/3");
   await page
     .getByText("Test 제출 1/3", { exact: true })

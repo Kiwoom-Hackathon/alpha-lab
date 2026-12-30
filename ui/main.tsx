@@ -55,6 +55,7 @@ type Draft = {
 };
 type CheckResult = { value: number | null; status: string; rule: string };
 type Run = {
+  progress?: { stage: string; done: number; total: number } | null;
   id: string;
   period: string;
   status: string;
@@ -320,6 +321,26 @@ function Details({ run, other }: { run: Run; other?: Run }) {
     </>
   );
 }
+function RunProgress({ run }: { run: Run }) {
+  const p = run.progress;
+  const label = `${run.period} · ${run.spec.intent}`;
+  return (
+    <section className="run-progress" aria-label="백테스트 진행 상황">
+      <div className="row">
+        <strong title={label}>{label}</strong>
+        <span>{p ? `${Math.floor((100 * p.done) / p.total)}%` : "대기 중"}</span>
+      </div>
+      <progress
+        aria-label={label}
+        aria-valuetext={p ? `${p.total}개 작업 중 ${p.done}개 완료` : "대기 중"}
+        value={p?.done}
+        max={p?.total}
+      />
+      <div role="status">{p?.stage ?? "실행 순서를 기다리고 있습니다."}</div>
+    </section>
+  );
+}
+
 function App() {
   const [job, setJob] = useState<ImportState>({
     status: "idle",
@@ -597,6 +618,9 @@ function App() {
           </p>
         )}
         {notice && <p>{notice}</p>}
+        {runs
+          .filter((r) => r.status === "RUNNING")
+          .map((r) => <RunProgress key={r.id} run={r} />)}
         {tab === 3 && <DataSetup job={job} ready={ready} />}
         {tab === 0 && (
           <>

@@ -22,11 +22,18 @@ def test_engine_flow(strategy_payload, monkeypatch):
     monkeypatch.setattr(research, "read_market", sample_market)
     spec = parse_spec({**strategy_payload, "expression": "rank(op_income)"})
     pool = {"items": [], "series": {}, "commit": "sample"}
-    result = evaluate(spec, "IS", pool)
+    updates = []
+    result = evaluate(spec, "IS", pool, on_progress=updates.append)
+    assert [u["done"] for u in updates] == list(range(updates[0]["total"]))
+    assert any("비교군" in u["stage"] for u in updates)
     assert result["status"] == "PASS", result["metrics"]
     assert result["config"]["start_offsets"] == (0, 5, 10, 15) and len(result["offsets"]) == 4
     assert result["chart"][-1]["date"] < "2022"
-    assert evaluate(spec, "Test", pool)["status"] == "PASS"
+    updates.clear()
+    assert evaluate(spec, "Test", pool, on_progress=updates.append)["status"] == "PASS"
+    assert [u["done"] for u in updates] == list(range(updates[0]["total"]))
+    assert all(set(u) == {"done", "total", "stage"} for u in updates)
+    assert not any("비교군" in u["stage"] for u in updates)
 
 
 @pytest.mark.parametrize("left,short", [

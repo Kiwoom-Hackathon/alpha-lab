@@ -63,6 +63,7 @@ def install(app, drafts):
     secret = secrets.token_hex(32)
     worker = Lock()
     progress = {"status": "idle", "stage": None}
+    run_progress = {}
 
 
     def guard(req: Request):
@@ -154,10 +155,14 @@ def install(app, drafts):
 
     @router.get("/state")
     def state():
+        runs = research.history()
+        for run in runs:
+            if run["status"] == "RUNNING":
+                run["progress"] = run_progress.get(run["id"])
         return dict(
             author=research.author,
             drafts=research.drafts_list(),
-            runs=research.history(),
+            runs=runs,
             ready=progress["status"] == "done",
             ingestion={**progress, "hasStatus": (prep.OUT_DIR / "status.parquet").is_file()},
         )
@@ -176,12 +181,16 @@ def install(app, drafts):
         return {"approved": True}
 
     def execute(key, spec, period, pool):
+        def report(update):
+            run_progress[key] = update
+
         with worker:
             try:
                 result = evaluate(
                     spec,
                     period,
                     pool,
+                    on_progress=report,
                     artifacts=drafts.path.parent / "runs" / key,
                 )
                 research.finish(key, result)
@@ -192,6 +201,8 @@ def install(app, drafts):
                     else "실행 환경과 데이터 파일을 확인하세요"
                 )
                 research.finish(key, {"status": "ERROR", "message": message})
+            finally:
+                run_progress.pop(key, None)
 
     @router.post("/run")
     def submit(r: Run, tasks: BackgroundTasks):
