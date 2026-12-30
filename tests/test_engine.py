@@ -7,6 +7,7 @@ from backtest.engine import (
     eligible_mask,
     trade,
     price_limit,
+    limit_prices,
 )
 from backtest.metrics import summarize, aggregate
 from backtest.sample import sample_market
@@ -25,6 +26,74 @@ def test_cost_and_buffer():
     assert summarize(pd.Series([0, 0.2, -0.25, 110 / 90 - 1]))["mdd"] == pytest.approx(
         -0.25
     )
+
+
+@pytest.mark.parametrize("base,day,market,expected", [
+    (10000, "2015-06-12", "KOSPI", (8500, 11500)),
+    (10000, "2015-06-15", "KOSPI", (7000, 13000)),
+    (9990, "2020-01-02", "KOSPI", (7000, 12950)),     # 상한가가 기준가의 +29.6%
+    (9990, "2023-01-25", "KOSPI", (7000, 12980)),     # 새 호가 단위
+    (99900, "2020-01-02", "KOSPI", (70000, 129500)),
+    (99900, "2020-01-02", "KOSDAQ", (70000, 129800)),
+])
+def test_limit_prices_follow_tick_size(base, day, market, expected):
+    assert limit_prices(base, day, market) == expected
+
+
+@pytest.mark.parametrize("side", ["buy", "sell"])
+def test_open_at_rounded_limit_is_not_filled(strategy_payload, side):
+    m = sample_market("IS")
+    m = m[m.date < "2015-04-01"].copy()
+    cfg = BacktestConfig("IS", 100000000, 1.5, (0,), "mock", "hold", 42)
+    spec = parse_spec(strategy_payload)
+    mask = eligible_mask(m, "all")
+    scores = evaluate_expression(spec.expression, m, mask)
+    first = run_backtest(spec, m, scores, mask, cfg).orders
+    order = first[(first.side == side) & (first.filled_qty > 0)].iloc[0]
+    row = (m.code == order.code) & (m.date == order.trade_date)
+    limit = limit_prices(9990, order.trade_date, m.loc[row, "market"].iloc[0])
+    m.loc[row, "base_price"] = 9990.0
+    for price, reason in ((limit[side == "buy"], "가격제한폭"), (9990, "")):
+        m.loc[row, "raw_open"] = float(price)
+        orders = run_backtest(spec, m, scores, mask, cfg).orders
+        found = orders[(orders.code == order.code) & (orders.trade_date == order.trade_date)].iloc[0]
+        assert found.reason == reason and bool(found.filled_qty) == (not reason)
+
+
+@pytest.mark.parametrize("kind,allowed", [
+    ("주권", True), ("외국주권", True), ("주식예탁증권", True),
+    ("부동산투자회사", False), ("사회간접자본투융자회사", False), ("선박투자회사", False),
+    ("투자회사", False), ("ETF", False), (None, False),
+])
+def test_only_company_stocks_are_eligible(kind, allowed):
+    m = sample_market("IS")
+    m = m[m.date < "2015-01-08"].copy()
+    code = m.code[eligible_mask(m, "all")].iloc[0]
+    m["sec_type"] = m.sec_type.astype(object).mask(m.code == code, kind)
+    mask = eligible_mask(m, "all")
+    assert mask[m.code == code].any() == allowed and mask[m.code != code].any()
+
+
+def test_size_rank_counts_only_company_common_stocks():
+    codes = [f"S{i:03}" for i in range(206)]
+    m = pd.MultiIndex.from_product(
+        [pd.bdate_range("2015-01-05", periods=60), codes], names=["date", "code"]
+    ).to_frame(index=False)
+    size = m.code.str[1:].astype(int)
+    m = m.assign(
+        mcap=1e12 - size * 1e9, value=2e9, market="KOSPI", stock_kind="보통주",
+        sec_type="주권", is_spac=False, is_managed=False, halted=False, traded=True,
+    )
+    # 시가총액 1~4위: 리츠, 우선주, 스팩은 순위에서 빠지고 관리종목은 순위에 남는다.
+    m.loc[size == 0, "sec_type"] = "부동산투자회사"
+    m.loc[size == 1, "stock_kind"] = "구형우선주"
+    m.loc[size == 2, "is_spac"] = True
+    m.loc[size == 3, "is_managed"] = True
+    last = m.date == m.date.max()
+    large, small = (set(m.code[eligible_mask(m, name) & last]) for name in ("large", "mid_small"))
+    assert large == set(codes[4:203])
+    assert small == set(codes[203:])
+    assert large | small == set(m.code[eligible_mask(m, "all") & last])
 
 
 def test_engine(strategy_payload):
