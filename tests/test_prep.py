@@ -113,6 +113,48 @@ def test_demerger_uses_krx_base():
     assert df["ret"].iloc[2] == pytest.approx(0.1)
 
 
+def title_filing(*names):
+    return lambda events: {event: [["20171201", name] for name in names] for event in events}
+
+
+SPINOFF = "주요사항보고서(회사분할결정)"
+
+
+def test_demerger_confirmed_by_title_keeps_code():
+    rows = HALT + [("2018-01-05", 90, 99, 9, 1, 600)]
+    df = prep.adjust_prices(price_rows("A0", rows), titles=title_filing(SPINOFF))
+    assert df["adj_case"].iloc[2] == "demerger" and df["code"].nunique() == 1
+    assert df["ret"].iloc[2] == pytest.approx(0.1)
+
+
+@pytest.mark.parametrize("rows,names", [
+    ((90, 600), ["주식분할결정"]),               # 액면분할은 회사분할이 아니다
+    ((90, 600), []),
+    ((400, 300), [SPINOFF]),                     # 기준가가 크게 오르면 감자나 병합이다
+    ((120, 1000), [SPINOFF]),                    # 주식 수가 그대로다 (물적분할)
+])
+def test_title_alone_does_not_confirm_demerger(rows, names):
+    base, shares = rows
+    prices = [("2018-01-02", 100, 100, 0, 1, 1000), ("2018-01-03", base, base, 0, 1, shares)]
+    df = prep.adjust_prices(price_rows("A0", prices), titles=title_filing(*names))
+    assert df["adj_case"].iloc[1] == "unverified" and df["code"].nunique() == 2
+
+
+@pytest.mark.parametrize("shares,names,case", [
+    (200, ["주식병합결정"], "consolidation"),
+    (214, ["주식병합결정"], "consolidation"),                       # 병합과 함께 신주 상장
+    (200, ["주식병합결정", "주요사항보고서(감자결정)"], "unverified"),
+    (300, ["주식병합결정"], "unverified"),                          # 가능한 액면 비율이 아니다
+])
+def test_consolidation_uses_par_ratio(shares, names, case):
+    # 5:1 병합, 이론가 500원인데 기준가 400원, 종가 440원
+    rows = HALT + [("2018-01-05", 400, 440, 40, 1, shares)]
+    df = prep.adjust_prices(price_rows("A0", rows), titles=title_filing(*names))
+    assert df["adj_case"].iloc[2] == case
+    if case == "consolidation":
+        assert df["code"].nunique() == 1 and df["ret"].iloc[2] == pytest.approx(440 / 500 - 1)
+
+
 def test_relisted_stock_becomes_new_code():
     other = price_rows("B", [(d, 10, 10, 0, 1, 1) for d in ("2018-01-02", "2018-01-03", "2018-01-04")])
     gap = price_rows("A", [("2018-01-02", 10, 10, 0, 1, 1), ("2018-01-04", 50, 50, 0, 1, 1)])

@@ -4,6 +4,8 @@ KRX 기준가는 거래재개 때 새로 정해진 가격이라, 그대로 쓰�
 손익이 사라질 수 있다. 주식 수와 DART 공시로 확인되는 경우만 고친다.
 """
 
+import re
+
 import numpy as np
 import pandas as pd
 
@@ -19,7 +21,16 @@ UNCHANGED = "unchanged"    # 기준가가 전일 종가와 같음. 문제 없음
 RESUMED = "resumed"        # 주식 수 변화 없이 거래만 재개
 REDUCTION = "reduction"    # 공시로 확인된 감자
 DEMERGER = "demerger"      # 인적분할. KRX 기준가 유지
+CONSOLIDATION = "consolidation"  # 공시로 확인된 주식병합(액면병합)
 UNVERIFIED = "unverified"  # 확인하지 못함
+
+# 공시 제목. 주식분할(액면분할)은 회사분할이 아니다.
+DEMERGER_TITLE = re.compile(r"회사분할|분할합병")
+CONSOLIDATION_TITLE = re.compile(r"주식병합결정")
+REDUCTION_TITLE = re.compile(r"감자결정")
+PAR_RATIOS = np.array([2, 2.5, 5, 10, 20, 25, 50])  # 액면가 사이에서 가능한 병합 비율
+PAR_AGREE = 0.1        # 병합과 함께 신주가 상장돼 주식 수 비율이 어긋날 수 있는 범위
+DEMERGER_RISE = 1.15   # 인적분할은 주식 수가 줄어도 기준가가 크게 오르지 않는다
 
 DEMERGER_DATES = {
     "cmpDvDecsn": ("dvdt", "abcr_nstklstprd"),
@@ -91,6 +102,29 @@ def classify(event, disclosures: dict) -> tuple[str, float]:
     ):
         return RESUMED, 1.0
     return UNVERIFIED, np.nan
+
+
+def classify_by_titles(event, titles) -> tuple[str, float]:
+    """API 공시로 확인하지 못한 날을 공시 제목, 주식 수, 기준가로 다시 분류한다."""
+    names = [title for _, title in titles]
+    kept, price_ratio = event.shares / event.prev_shares, event.base_price / event.prev_close
+    if not kept < 1 - MISMATCH:
+        return UNVERIFIED, np.nan
+    if any(map(DEMERGER_TITLE.search, names)) and price_ratio <= DEMERGER_RISE:
+        return DEMERGER, np.nan
+    if any(map(CONSOLIDATION_TITLE.search, names)) and not any(map(REDUCTION_TITLE.search, names)):
+        ratio = float(PAR_RATIOS[np.abs(PAR_RATIOS * kept - 1).argmin()])
+        if abs(ratio * kept - 1) <= PAR_AGREE and GAIN_RANGE[0] <= price_ratio / ratio - 1 <= GAIN_RANGE[1]:
+            return CONSOLIDATION, ratio
+    return UNVERIFIED, np.nan
+
+
+def title_lookup(events, path=None) -> dict:
+    """(종목코드, 날짜) → 그 전날까지의 공시 제목."""
+    codes = dart.corp_codes()
+    corps = {(s, day): (corp_of_stock(s, codes), day.date()) for s, day in events}
+    found = dart.fetch_titles({key for key in corps.values() if key[0]}, path=path)
+    return {event: found.get(key, []) for event, key in corps.items()}
 
 
 def corp_of_stock(isu_cd: str, codes: dict):

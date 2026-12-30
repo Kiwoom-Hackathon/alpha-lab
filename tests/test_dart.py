@@ -1,3 +1,5 @@
+from datetime import date
+
 import pytest
 
 from data import common, dart
@@ -87,6 +89,24 @@ def test_future_year_rejected_before_io(monkeypatch, tmp_path):
         dart.fetch_accounts(["A"], 2025, "FY")
     with pytest.raises(ValueError):
         dart.collect(2024, 2025)
+
+
+def test_titles_stop_before_event_day_and_are_cached(tmp_path, monkeypatch):
+    calls = []
+    rows = [{"rcept_dt": d, "report_nm": n} for d, n in [
+        ("20180104", "주요사항보고서(회사합병결정)"), ("20180105", "합병종료보고"),
+        ("20180103", "주식교환ㆍ이전결정 (자회사의 주요경영사항)"), ("20180102", "분기보고서")]]
+
+    class Reply:
+        def json(self):
+            return {"status": "000", "list": rows, "total_page": 1}
+
+    monkeypatch.setattr(dart.common, "RAW_DIR", tmp_path)
+    monkeypatch.setattr(dart, "call", lambda endpoint, **params: calls.append(params) or Reply())
+    event = ("001", date(2018, 1, 5))
+    for _ in range(2):
+        assert dart.fetch_titles([event]) == {event: [["20180104", "주요사항보고서(회사합병결정)"]]}
+    assert len(calls) == 1 and calls[0]["end_de"] == "20180104"
 
 
 def test_disclosures_fetch_only_missing_corps(tmp_path, monkeypatch):

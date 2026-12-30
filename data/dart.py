@@ -9,9 +9,10 @@
 
 import argparse
 import io
+import re
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from datetime import date, timedelta
 from xml.etree import ElementTree
 
 from data import common, krx
@@ -22,6 +23,11 @@ BATCH = 100  # 다중회사 API의 1회 조회 한도
 
 # 감자, 분할, 분할합병, 합병 결정
 DISCLOSURES = ("crDecsn", "cmpDvDecsn", "cmpDvmgDecsn", "cmpMgDecsn")
+
+# 위 API에 없는 분할·병합·합병·주식교환은 공시 제목으로 확인한다. 자회사 공시는 제외한다.
+TITLES = re.compile(r"분할|병합|합병|주식교환|주식이전|교환ㆍ이전|감자")
+OTHER_COMPANY = re.compile(r"자회사|종속회사")
+TITLE_DAYS = 400  # 사건일 전 공시를 찾는 기간
 
 
 def call(endpoint: str, **params):
@@ -135,6 +141,51 @@ def fetch_disclosures(corps, workers: int = 8) -> dict:
             common.save_json(path, saved)
             print("공시", i + len(batch), "/", len(todo), flush=True)
     return {c: saved[c] for c in corps}
+
+
+def fetch_titles(events, workers: int = 4, path=None) -> dict:
+    """사건일 전날까지 나온 기업행위 공시. {(고유번호, 사건일): [[접수일, 제목], ...]}
+
+    접수 시각을 알 수 없으므로 사건 당일 공시도 담지 않는다. 저장된 사건은 다시 조회하지 않는다.
+    기본 저장 위치는 전처리 버전에 들어간다. 전처리 뒤에 조회하는 쪽은 path를 따로 준다.
+    """
+    path = path or common.RAW_DIR / "dart" / "titles.json.gz"
+    saved = common.load_json(path) if path.exists() else {}
+    keys = {(corp, common.check_allowed(day)): f"{corp}:{common.parse_day(day):%Y%m%d}" for corp, day in events}
+    todo = sorted((key, corp, day) for (corp, day), key in keys.items() if key not in saved)
+
+    def one(item):
+        _, corp, day = item
+        rows, page = [], 1
+        while True:
+            body = call("list.json", corp_code=corp, bgn_de=f"{day - timedelta(days=TITLE_DAYS):%Y%m%d}",
+                        end_de=f"{day - timedelta(days=1):%Y%m%d}", page_no=page, page_count=100).json()
+            if body.get("status") == "013":
+                break
+            if body.get("status") != "000":
+                raise common.ApiError(f"DART list.json: {body.get('status')} {body.get('message')}")
+            rows += body["list"]
+            if page >= body["total_page"]:
+                break
+            page += 1
+        return select_titles(rows, day)
+
+    with ThreadPoolExecutor(workers) as pool:
+        for i in range(0, len(todo), BATCH):
+            batch = todo[i : i + BATCH]
+            saved.update(zip([key for key, *_ in batch], pool.map(one, batch)))
+            common.save_json(path, saved)
+    return {event: saved[key] for event, key in keys.items()}
+
+
+def select_titles(rows, day) -> list:
+    """사건일 전날까지 나온 그 회사 자신의 기업행위 공시만 남긴다."""
+    found = []
+    for row in rows:
+        title = " ".join(row["report_nm"].split())
+        if common.parse_day(row["rcept_dt"]) < day and TITLES.search(title) and not OTHER_COMPANY.search(title):
+            found.append([row["rcept_dt"], title])
+    return sorted(found)
 
 
 def target_corps() -> list[str]:
