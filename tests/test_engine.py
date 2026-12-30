@@ -60,6 +60,20 @@ def test_open_at_rounded_limit_is_not_filled(strategy_payload, side):
         assert found.reason == reason and bool(found.filled_qty) == (not reason)
 
 
+@pytest.mark.parametrize("kind,allowed", [
+    ("주권", True), ("외국주권", True), ("주식예탁증권", True),
+    ("부동산투자회사", False), ("사회간접자본투융자회사", False), ("선박투자회사", False),
+    ("투자회사", False), ("ETF", False), (None, False),
+])
+def test_only_company_stocks_are_eligible(kind, allowed):
+    m = sample_market("IS")
+    m = m[m.date < "2015-01-08"].copy()
+    code = m.code[eligible_mask(m, "all")].iloc[0]
+    m["sec_type"] = m.sec_type.astype(object).mask(m.code == code, kind)
+    mask = eligible_mask(m, "all")
+    assert mask[m.code == code].any() == allowed and mask[m.code != code].any()
+
+
 def test_engine(strategy_payload):
     m = sample_market("IS")
     spec = parse_spec(strategy_payload)

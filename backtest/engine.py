@@ -11,6 +11,8 @@ from .metrics import summarize, trade_dependence
 PERIODS = {"IS": ("2015-01-01", "2021-12-31"), "Test": ("2022-01-01", "2024-12-31")}
 COSTS = {"mock": (0.0035, 0.0005), "live": (0.00015, 0.0005), "stress": (0.0035, 0.005)}
 ENGINE = "4"
+# 일반 기업의 주식. 리츠, 인프라·선박·투자회사와 ETF 등은 KRX 증권 종류가 다르다.
+COMPANY_STOCKS = ("주권", "외국주권", "주식예탁증권")
 
 
 def eligible_mask(market, universe, status_history=None):
@@ -40,7 +42,7 @@ def eligible_mask(market, universe, status_history=None):
             & ~m.is_managed.fillna(True)
             & ~m.is_spac.fillna(True)
             & m.stock_kind.isin(["보통주", "보통주권", "보통"])
-            & ~m.sec_type.isin(["ETF", "ETN"])
+            & m.sec_type.isin(COMPANY_STOCKS)
             & selected
             & (median >= 1e9)
         )
