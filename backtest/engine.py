@@ -27,7 +27,13 @@ def eligible_mask(market, universe, status_history=None):
     m = m.copy(deep=False)
     m.attrs = {}  # pandas deep-copies attrs on every operation
     median = m.groupby("code").value.transform(lambda s: s.rolling(60).median())
-    rank = m.groupby("date").mcap.rank(method="first", ascending=False)
+    company = (
+        m.stock_kind.isin(["보통주", "보통주권", "보통"])
+        & m.sec_type.isin(COMPANY_STOCKS)
+        & ~m.is_spac.fillna(True).astype(bool)
+    )
+    # 우선주와 투자회사가 200위 자리를 차지하지 않게 일반 기업의 보통주끼리 순위를 매긴다.
+    rank = m.mcap.where(company).groupby(m.date).rank(method="first", ascending=False)
     selected = {
         "all": True,
         "kospi": m.market == "KOSPI",
@@ -40,9 +46,7 @@ def eligible_mask(market, universe, status_history=None):
         (
             active
             & ~m.is_managed.fillna(True)
-            & ~m.is_spac.fillna(True)
-            & m.stock_kind.isin(["보통주", "보통주권", "보통"])
-            & m.sec_type.isin(COMPANY_STOCKS)
+            & company
             & selected
             & (median >= 1e9)
         )

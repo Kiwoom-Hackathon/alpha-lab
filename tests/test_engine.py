@@ -74,6 +74,28 @@ def test_only_company_stocks_are_eligible(kind, allowed):
     assert mask[m.code == code].any() == allowed and mask[m.code != code].any()
 
 
+def test_size_rank_counts_only_company_common_stocks():
+    codes = [f"S{i:03}" for i in range(206)]
+    m = pd.MultiIndex.from_product(
+        [pd.bdate_range("2015-01-05", periods=60), codes], names=["date", "code"]
+    ).to_frame(index=False)
+    size = m.code.str[1:].astype(int)
+    m = m.assign(
+        mcap=1e12 - size * 1e9, value=2e9, market="KOSPI", stock_kind="보통주",
+        sec_type="주권", is_spac=False, is_managed=False, halted=False, traded=True,
+    )
+    # 시가총액 1~4위: 리츠, 우선주, 스팩은 순위에서 빠지고 관리종목은 순위에 남는다.
+    m.loc[size == 0, "sec_type"] = "부동산투자회사"
+    m.loc[size == 1, "stock_kind"] = "구형우선주"
+    m.loc[size == 2, "is_spac"] = True
+    m.loc[size == 3, "is_managed"] = True
+    last = m.date == m.date.max()
+    large, small = (set(m.code[eligible_mask(m, name) & last]) for name in ("large", "mid_small"))
+    assert large == set(codes[4:203])
+    assert small == set(codes[203:])
+    assert large | small == set(m.code[eligible_mask(m, "all") & last])
+
+
 def test_engine(strategy_payload):
     m = sample_market("IS")
     spec = parse_spec(strategy_payload)
