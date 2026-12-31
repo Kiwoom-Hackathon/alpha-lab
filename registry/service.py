@@ -46,6 +46,10 @@ class Research:
               id TEXT PRIMARY KEY, test_run TEXT UNIQUE REFERENCES runs(id), created TEXT DEFAULT CURRENT_TIMESTAMP);
             """)
             db.execute("UPDATE runs SET status='INTERRUPTED' WHERE status='RUNNING'")
+            # A run that ended without a verdict does not use up a Test attempt.
+            db.execute(
+                "UPDATE runs SET slot=NULL WHERE slot IS NOT NULL AND status IN ('INTERRUPTED','ERROR')"
+            )
 
     def draft(self, db, key):
         row = db.execute(
@@ -96,14 +100,16 @@ class Research:
                 ):
                     raise ValueError("동일 버전의 IS 통과가 필요합니다")
                 source = run["id"]
-                slot = (
-                    1
-                    + db.execute(
-                        "SELECT count(slot) FROM runs WHERE idea=? AND author=? AND demo=0",
+                used = {
+                    r["slot"]
+                    for r in db.execute(
+                        "SELECT slot FROM runs WHERE idea=? AND author=? AND demo=0",
                         (row["idea_id"], self.author),
-                    ).fetchone()[0]
-                )
-                if slot > 3:
+                    )
+                }
+                # A released slot can sit below one still in use.
+                slot = next((n for n in (1, 2, 3) if n not in used), None)
+                if slot is None:
                     raise ValueError("동일 아이디어의 Test 한도 3회 소진")
             rid = str(uuid4())
             db.execute(
@@ -138,10 +144,11 @@ class Research:
             if not run:
                 raise ValueError("실행 상태를 확인하세요")
             db.execute(
-                "UPDATE runs SET status=?,result=? WHERE id=?",
+                "UPDATE runs SET status=?,result=?,slot=? WHERE id=?",
                 (
                     result["status"],
                     json.dumps(result, ensure_ascii=False, allow_nan=False),
+                    None if result["status"] == "ERROR" else run["slot"],
                     rid,
                 ),
             )
