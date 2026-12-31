@@ -106,6 +106,27 @@ def test_resid():
     assert few.alpha_score.isna().all()
 
 
+@pytest.mark.parametrize("target", ["mcap", "log(mcap)"])
+def test_resid_keeps_intercept_with_won_scale_values(target):
+    # 원 단위 재무 값은 상수항(1)보다 훨씬 크고 종목 간 차이도 크다.
+    rng = np.random.default_rng(1)
+    n = 1000
+    market = pd.DataFrame(
+        {"date": pd.Timestamp("2024-01-02"), "code": [f"{i:06d}" for i in range(n)]}
+    )
+    for name in ("equity", "op_income", "debt", "mcap"):
+        market[name] = np.exp(rng.normal(np.log(1e11), 2, n))
+    text = f"resid({target}, equity, op_income, debt)"
+    score = evaluate_expression(text, market, pd.Series(True, index=market.index))
+
+    # 평균을 빼고 표준화한 뒤 따로 푼 회귀. 상수항이 있으면 잔차가 이 값과 같다.
+    x = market[["equity", "op_income", "debt"]].to_numpy()
+    x = (x - x.mean(axis=0)) / x.std(axis=0)
+    y = market.mcap.to_numpy() if target == "mcap" else np.log(market.mcap.to_numpy())
+    want = y - y.mean() - x @ np.linalg.solve(x.T @ x, x.T @ (y - y.mean()))
+    assert score.alpha_score.to_numpy() == pytest.approx(want, abs=1e-6 * want.std())
+
+
 def test_resid_needs_three_regressors():
     with pytest.raises(ExpressionError):
         parse_expression("resid(close, volume)")

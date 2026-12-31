@@ -72,6 +72,9 @@ def _resid(y, regressors, mask):
         if use.sum() <= x.shape[-1]:  # 자유도가 없으면 잔차에 뜻이 없다.
             continue
         a, b = x[day, use], actual[day, use]
+        # 열 크기를 맞추지 않으면 원 단위 값 옆의 상수항을 lstsq가 버린다.
+        size = np.linalg.norm(a, axis=0)
+        a = a / np.where(size > 0, size, 1)
         out[day, use] = b - a @ np.linalg.lstsq(a, b, rcond=None)[0]
     return pd.DataFrame(out, index=y.index, columns=y.columns)
 
