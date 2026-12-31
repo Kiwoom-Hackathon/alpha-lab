@@ -27,6 +27,7 @@
 | `ts_mean, ts_std, ts_max, ts_min, ts_rank` | x, n | 같은 code의 최근 n거래일 통계. ts_rank는 창 내 마지막 값의 순위 |
 | `ts_corr` | x, y, n | 같은 종목의 두 열에 대한 이동 상관계수 |
 | `rank, zscore` | x | 같은 날짜의 eligible 종목끼리 계산 |
+| `resid` | y, x1, x2, x3 | 같은 날짜의 eligible 종목 중 네 값이 모두 있는 종목으로 상수항을 넣어 회귀한 잔차(실제 - 추정). 5종목 미만이면 NaN |
 | `gt, lt` | x, y | 크기 비교, 결측 상태 보존 |
 | `where` | c, x, y | 조건에 따라 열 선택. 조건 결측시 결과도 결측으로 두는 안 |
 

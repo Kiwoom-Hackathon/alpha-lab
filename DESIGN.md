@@ -86,7 +86,7 @@ Codex 또는 Claude에서 자연어 입력 → 로컬 MCP 검증·초안 저장 
 |---|---|
 | 산술 | `add`, `sub`, `mul`, `div`, `neg`, `abs`, `log` |
 | 시계열 | `delay`, `delta`, `ts_mean`, `ts_std`, `ts_max`, `ts_min`, `ts_rank`, `ts_corr` |
-| 횡단면 | `rank`, `zscore` |
+| 횡단면 | `rank`, `zscore`, `resid(y, x1, x2, x3)` (상수항을 넣은 날짜별 회귀의 잔차) |
 | 조건 | `where`, `gt`, `lt` |
 
 ### 5.2 제약

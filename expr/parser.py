@@ -9,6 +9,7 @@ OPERATORS = {
     **dict.fromkeys("neg abs log rank zscore".split(), ("number",)),
     **dict.fromkeys("delay delta ts_mean ts_std ts_max ts_min ts_rank".split(), ("number", "window")),
     "ts_corr": ("number", "number", "window"),
+    "resid": ("number", "number", "number", "number"),
     "where": ("condition", "number", "number"),
 }
 

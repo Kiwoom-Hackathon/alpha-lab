@@ -59,6 +59,23 @@ def _rank(values):
     )
 
 
+def _resid(y, regressors, mask):
+    """날짜마다 상수항을 넣은 최소제곱 회귀를 한 번 하고 잔차(실제 - 추정)를 돌려준다.
+
+    대상 종목 중 네 값이 모두 있는 종목만 회귀에 쓴다. 나머지는 결측이다.
+    """
+    x = np.stack([np.ones(y.shape), *(r.to_numpy(dtype=float) for r in regressors)], axis=-1)
+    actual = y.to_numpy(dtype=float)
+    valid = mask.to_numpy() & np.isfinite(actual) & np.isfinite(x).all(axis=-1)
+    out = np.full(y.shape, np.nan)
+    for day, use in enumerate(valid):
+        if use.sum() <= x.shape[-1]:  # 자유도가 없으면 잔차에 뜻이 없다.
+            continue
+        a, b = x[day, use], actual[day, use]
+        out[day, use] = b - a @ np.linalg.lstsq(a, b, rcond=None)[0]
+    return pd.DataFrame(out, index=y.index, columns=y.columns)
+
+
 def evaluate_expression(text, market, eligible, *, neutralize="none"):
     tree = parse_expression(text)
     validate_market(market)
@@ -144,6 +161,8 @@ def _score(tree, grid, neutralize):
                     x.std(axis=1, ddof=0).replace(0, np.nan), axis=0
                 )
             )
+        elif name == "resid":
+            result = _resid(x, [wide(visit(a)) for a in args[1:]], mask)
         elif name in ("neg", "abs", "log"):
             result = {
                 "neg": operator.neg,
