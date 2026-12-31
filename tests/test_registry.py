@@ -101,4 +101,51 @@ def test_concurrent_final_slot(tmp_path, strategy_payload):
     assert sum(bool(x) for x in ids) == 1
     service.initialize()
     assert service.history()[0]["status"] == "INTERRUPTED"
-    assert not submit("after-restart")
+    assert service.history()[0]["used"] == 2
+    retry = submit("after-restart")
+    assert retry
+    service.finish(retry, {"status": "FAIL"})
+    assert not submit("over-limit")
+
+
+def test_runs_without_a_verdict_do_not_use_attempts(tmp_path, strategy_payload):
+    drafts = DraftStore(tmp_path / "a.db", "user")
+    drafts.initialize()
+    service = Research(drafts)
+    service.initialize()
+    keys, parent = [], None
+    for i in range(2):
+        d = drafts.save(str(i), strategy_payload, parent)
+        parent = d["draft_id"]
+        keys.append(parent)
+        service.approve(parent, d["version"])
+        service.finish(service.reserve(parent, "IS", f"is{i}"), {"status": "PASS"})
+
+    first = service.reserve(keys[0], "Test", "first")
+    second = service.reserve(keys[1], "Test", "second")
+    service.finish(first, {"status": "ERROR"})
+    # Slot 1 is free again while the sibling draft still holds slot 2.
+    third = service.reserve(keys[0], "Test", "third")
+    service.finish(second, {"status": "INCOMPLETE"})
+    service.finish(third, {"status": "FAIL"})
+    service.reserve(keys[0], "Test", "fourth")
+    assert service.history()[0]["used"] == 3
+    with pytest.raises(ValueError, match="한도"):
+        service.reserve(keys[1], "Test", "fifth")
+
+
+def test_restart_releases_attempts_charged_by_older_versions(tmp_path, strategy_payload):
+    drafts = DraftStore(tmp_path / "a.db", "user")
+    drafts.initialize()
+    service = Research(drafts)
+    service.initialize()
+    key = drafts.save("q", strategy_payload, None)["draft_id"]
+    service.approve(key, 1)
+    service.finish(service.reserve(key, "IS", "is"), {"status": "PASS"})
+    for i, status in enumerate(["INTERRUPTED", "ERROR", "FAIL"]):
+        rid = service.reserve(key, "Test", str(i))
+        with service.db(True) as db:
+            db.execute("UPDATE runs SET status=? WHERE id=?", (status, rid))
+    assert service.history()[0]["used"] == 3
+    service.initialize()
+    assert service.history()[0]["used"] == 1
