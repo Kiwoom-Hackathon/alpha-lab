@@ -1,21 +1,29 @@
 """Local evaluation. Never return Test metrics across the UI boundary."""
 
-import json
 import hashlib
+import json
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from backtest.engine import ENGINE, PERIODS, eligible_mask, run_backtest
-from backtest.metrics import aggregate, random_controls, diagnostics, control_bounds
+from backtest.engine import (
+    ENGINE,
+    PERIODS,
+    PreparedMarket,
+    eligible_mask,
+    simulate_path,
+)
+from backtest.metrics import aggregate, control_bounds, diagnostics, random_controls
 from contracts import BacktestConfig
-from data.market import load_market
 from data import prep
-from expr import evaluate_expression
-from expr.evaluator import adjacent_windows
-from .gates import CRITERIA, nw_t, compare_pool, evaluate_is, evaluate_test
+from data.market import load_market
+from expr import parse_expression
+from expr.evaluator import ScoreGrid, adjacent_windows
+
+from .gates import CRITERIA, compare_pool, evaluate_is, evaluate_test, nw_t
 
 POLICY_PATH = Path(__file__).with_name("policy.json")
 
@@ -54,8 +62,10 @@ def research_version():
 
 
 def read_market(period):
-    start, end = PERIODS[period]
-    frame = load_market("2014-01-01", end)
+    _, end = PERIODS[period]
+    # Exclude unused descriptive strings and raw prices from the resident snapshot.
+    extra = ["market", "sec_type", "stock_kind", "raw_open", "raw_close", "base_price", "adj_factor", "traded", "open_tradable", "is_spac", "is_managed", "adj_unverified"]
+    frame = load_market("2014-01-01", end, columns=prep.FIELDS + extra)
     if (
         not frame.attrs.get("data_version")
         or frame.attrs["data_version"] != prep.data_version()
@@ -95,7 +105,57 @@ def read_market(period):
     return frame
 
 
-def evaluate(spec, period, pool, *, artifacts=None, on_progress=None):
+def _market_key():
+    files = []
+    for path in sorted(prep.OUT_DIR.glob("*.parquet")) + [prep.OUT_DIR / "meta.json"]:
+        if path.exists():
+            st = path.stat()
+            files.append((path, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
+    return research_version(), tuple(files)
+
+
+class MarketCache:
+    """One IS snapshot and one universe. Owned by the serialized dashboard worker."""
+
+    def __init__(self):
+        self.clear()
+
+    def clear(self):
+        self.key = self.frame = self.universe = None
+        self.prepared = self.grid = self.controls = None
+
+    def load(self, period):
+        if period != "IS":
+            self.clear()
+            return read_market(period)
+        key = _market_key()
+        if self.key != key:
+            self.clear()
+            frame = read_market(period)
+            if key != _market_key() or frame.attrs["data_version"] != key[0]:
+                raise ValueError("시세 데이터가 변경되었습니다. 다시 실행하세요.")
+            self.frame, self.key = frame, key
+        return self.frame
+
+    def prepare(self, frame, universe, period):
+        if self.universe != universe or self.prepared is None or self.prepared.market is not frame:
+            self.prepared = self.grid = self.controls = None
+            flags = eligible_mask(frame, universe)
+            self.prepared = PreparedMarket(frame, flags, period)
+            self.grid = ScoreGrid(frame, flags)
+            self.universe = universe
+        return self.prepared, self.grid
+
+    def control_matrices(self):
+        if self.controls is None:
+            self.controls = (
+                self.grid.matrix(self.grid.market.ret),
+                self.grid.matrix(self.grid.eligible),
+            )
+        return self.controls
+
+
+def evaluate(spec, period, pool, *, artifacts=None, on_progress=None, cache=None, workers=2):
     settings = load_policy()
     offsets = start_offsets(spec.rebalance_days, settings["start_splits"])
     cfg = BacktestConfig(
@@ -113,7 +173,13 @@ def evaluate(spec, period, pool, *, artifacts=None, on_progress=None):
             on_progress(dict(stage=stage, done=done, total=total))
 
     report(0, "시장 데이터 불러오는 중")
-    frame = read_market(period)
+    if cache is None:
+        cache = MarketCache()
+        frame = read_market(period)
+    else:
+        frame = cache.load(period)
+        if period != "IS":
+            cache = MarketCache()
     if (
         spec.universe == "kospi"
         and frame.loc[frame.market == "KOSPI", "is_managed"].isna().all()
@@ -124,10 +190,9 @@ def evaluate(spec, period, pool, *, artifacts=None, on_progress=None):
             message="코스피 관리종목 이력이 없습니다. data/processed/status.parquet을 확인하세요.",
         )
     report(1, "종목 선별 및 점수 계산")
-    flags = eligible_mask(frame, spec.universe)
-    scores = evaluate_expression(
-        spec.expression, frame, flags, neutralize=spec.neutralize
-    )
+    prepared, grid = cache.prepare(frame, spec.universe, period)
+    flags = prepared.eligible
+    scores = grid.evaluate(parse_expression(spec.expression), spec.neutralize)
     short, left = short_paths(frame, scores.where(flags), period, offsets)
     if short:
         return dict(
@@ -138,11 +203,13 @@ def evaluate(spec, period, pool, *, artifacts=None, on_progress=None):
                 f"{', '.join(map(str, short))}거래일의 신호일과 체결일을 확보할 수 없습니다."
             ),
         )
+    scored = prepared.with_scores(scores)
+
     def simulate(config, label, start):
         results = []
         for i, offset in enumerate(offsets):
             report(start + i, f"{label} · 시작일 {i + 1}/{count}")
-            results.append(run_backtest(spec, frame, scores, flags, config, offset=offset))
+            results.append(simulate_path(spec, prepared, scored, config, offset=offset))
         return results
 
     runs = simulate(cfg, "기본 백테스트", 2)
@@ -208,10 +275,19 @@ def evaluate(spec, period, pool, *, artifacts=None, on_progress=None):
         .mean(axis=1)
         .dropna()
     )
+    matrices = cache.control_matrices()
+
+    def control(i):
+        return random_controls(frame, flags, runs[i], settings["repeats"], cfg.seed + i,
+                               matrices=matrices)
+
+    # Each path owns its RNG. Consume results in offset order for exact reductions.
     samples = []
-    for i, run in enumerate(runs):
-        report(3 + 2 * count + i, f"무작위 비교군 계산 · 시작일 {i + 1}/{count}")
-        samples.append(random_controls(frame, flags, run, settings["repeats"], cfg.seed + i))
+    with ThreadPoolExecutor(max_workers=min(workers, count)) as executor:
+        pending = [executor.submit(control, i) for i in range(count)]
+        for i, future in enumerate(pending):
+            report(3 + 2 * count + i, f"무작위 비교군 계산 · 시작일 {i + 1}/{count}")
+            samples.append(future.result())
     controls = np.mean(samples, axis=0)
     report(3 + 3 * count, "성과 지표 계산")
     if not np.isfinite(controls).all():
@@ -222,26 +298,30 @@ def evaluate(spec, period, pool, *, artifacts=None, on_progress=None):
         start = 4 + 3 * count + j * count
         label = f"기간 민감도 검사 {j + 1}/{len(variants)}"
         report(start, label)
-        alternate = evaluate_expression(
-            expression, frame, flags, neutralize=spec.neutralize
-        )
+        alternate = grid.evaluate(parse_expression(expression), spec.neutralize)
         try:
+            variant = prepared.with_scores(alternate)
             returns = []
             for i, offset in enumerate(offsets):
                 report(start + i, f"{label} · 시작일 {i + 1}/{count}")
-                run = run_backtest(spec, frame, alternate, flags, cfg, offset=offset)
+                run = simulate_path(spec, prepared, variant, cfg, offset=offset)
                 returns.append(run.summary["net_excess"])
             sensitivity[expression] = float(np.mean(returns))
         except ValueError:
             sensitivity[expression] = None
     report(total - 1, "알파풀 상관 분석 및 최종 판정")
+    comparison = compare_pool(excess, pool["series"])
+    if pool["series"] is None and pool.get("pending_series"):
+        comparison = compare_pool(excess, pool["pending_series"])
+        comparison["pool_checked"] = False
+        warnings.append("공용 풀 동기화 필요 · 내 등록 대기 후보만 비교함")
     summary.update(
         sensitivity=sensitivity,
         years=len(annual),
         positive_years=int((annual > 0).sum()),
         nw_t_before_cost=nw_t(before, settings["lags"]),
         **control_bounds(controls, summary["net_return"]),
-        **compare_pool(excess, pool["series"]),
+        **comparison,
     )
     if any(
         item["data_version"] != result["data_version"] for item in pool["items"]

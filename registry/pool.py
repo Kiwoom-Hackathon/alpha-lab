@@ -265,6 +265,57 @@ def current(strict=False):
     )
 
 
+def pending_peers(service, pool, *, exclude_draft=None):
+    """Only this author's unregistered candidates, using their exact passing IS."""
+    registered = {item["strategy_id"] for item in pool.get("items", [])}
+    with service.db() as db:
+        rows = db.execute(
+            """SELECT c.id, i.draft, d.spec, json_extract(i.result,'$.data_version'),
+                      json_extract(i.result,'$.excess')
+               FROM candidates c JOIN runs t ON t.id=c.test_run
+               JOIN runs i ON i.id=t.source JOIN drafts d ON d.id=i.draft
+               WHERE t.author=? AND i.author=t.author AND d.author=t.author
+                 AND i.draft=t.draft AND i.period='IS' AND t.period='Test'
+                 AND i.demo=0 AND t.demo=0 AND i.status='PASS' AND t.status='PASS'""",
+            (service.author,),
+        ).fetchall()
+    peers = {}
+    for key, draft, spec, version, raw in rows:
+        if key in registered or draft == exclude_draft:
+            continue
+        series = pd.Series(json.loads(raw or "{}"), dtype=float)
+        series.index = pd.to_datetime(series.index)
+        meta = {**json.loads(spec), "strategy_id": key, "data_version": version}
+        peers[key] = (meta, series)
+    return peers
+
+
+def comparison_pool(service, pool, draft):
+    # A stale shared snapshot must still block a complete assessment.
+    pending = pending_peers(service, pool, exclude_draft=draft)
+    if pool.get("series") is None:
+        return {**pool, "pending_series": {k: s for k, (_, s) in pending.items()}}
+    return {
+        **pool,
+        "items": pool["items"] + [meta for meta, _ in pending.values()],
+        "series": {**pool["series"], **{k: s for k, (_, s) in pending.items()}},
+    }
+
+
+def pending_checks(service, pool):
+    pending = pending_peers(service, pool)
+    checks = {}
+    for key, (_, series) in pending.items():
+        others = {k: s for k, (_, s) in pending.items() if k != key}
+        metrics = compare_pool(series, others)
+        checks[key] = {
+            "count": len(others),
+            "max_corr": metrics["peer_corr"],
+            "incomplete": any(v["corr"] is None for v in metrics["peers"].values()),
+        }
+    return checks
+
+
 def recheck(result, pool, spec):
     invalid(
         result["status"] != "PASS"
@@ -280,14 +331,14 @@ def recheck(result, pool, spec):
     s = pd.Series(result["excess"], dtype=float)
     s.index = pd.to_datetime(s.index)
     metrics = {**result["metrics"], **compare_pool(s, pool["series"])}
-    invalid(evaluate_is(metrics)["status"] != "PASS", "공용 풀 재검증 미통과")
+    invalid(evaluate_is(metrics)["status"] != "PASS", "공용 풀 및 내 등록 대기 후보 재검증 미통과")
     return s
 
 
 def export_candidate(service, key, pool):
     with service.db() as db:
         row = db.execute(
-            """SELECT d.spec, i.result AS original, t.result AS sealed FROM candidates c
+            """SELECT d.spec, d.id AS draft_id, i.result AS original, t.result AS sealed FROM candidates c
             JOIN runs t ON t.id=c.test_run JOIN runs i ON i.id=t.source JOIN drafts d ON d.id=i.draft
             JOIN approvals a ON a.draft=d.id AND a.version=d.version
             WHERE c.id=? AND t.author=? AND i.author=t.author AND t.draft=i.draft
@@ -306,7 +357,7 @@ def export_candidate(service, key, pool):
         ),
         "IS와 Test의 설정이 다릅니다",
     )
-    series = recheck(original, pool, spec)
+    series = recheck(original, comparison_pool(service, pool, row["draft_id"]), spec)
     meta = dict(
         strategy_id=key,
         author=service.author,

@@ -1,11 +1,10 @@
 """Local dashboard only. MCP tools have no access to these operations."""
 
-import os
 import asyncio
 import json
-from contextlib import asynccontextmanager, suppress
+import os
 import secrets
-from threading import Lock
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import (
     APIRouter,
@@ -17,12 +16,13 @@ from fastapi import (
 )
 from pydantic import BaseModel, ConfigDict
 
+from contracts import parse_spec
+from data import prep
 from registry.gates import CRITERIA
 from registry.research import evaluate, load_policy, research_version
 from registry.service import Research
-from data import prep
 from ui import ingest
-from contracts import parse_spec
+from ui.worker import BacktestWorker
 
 
 class Input(BaseModel):
@@ -61,7 +61,7 @@ def snapshot(*, strict=False, refresh=False):
 def install(app, drafts):
     research = Research(drafts)
     secret = secrets.token_hex(32)
-    worker = Lock()
+    worker = BacktestWorker(evaluate)
     progress = {"status": "idle", "stage": None}
     run_progress = {}
 
@@ -148,6 +148,7 @@ def install(app, drafts):
         try:
             yield
         finally:
+            await asyncio.to_thread(worker.close)
             if task:
                 task.cancel()
                 with suppress(asyncio.CancelledError):
@@ -184,25 +185,24 @@ def install(app, drafts):
         def report(update):
             run_progress[key] = update
 
-        with worker:
-            try:
-                result = evaluate(
-                    spec,
-                    period,
-                    pool,
-                    on_progress=report,
-                    artifacts=drafts.path.parent / "runs" / key,
-                )
-                research.finish(key, result)
-            except Exception as exc:
-                message = (
-                    str(exc)
-                    if period == "IS" and isinstance(exc, ValueError)
-                    else "실행 환경과 데이터 파일을 확인하세요"
-                )
-                research.finish(key, {"status": "ERROR", "message": message})
-            finally:
-                run_progress.pop(key, None)
+        try:
+            result = worker.run(
+                spec,
+                period,
+                pool,
+                on_progress=report,
+                artifacts=drafts.path.parent / "runs" / key,
+            )
+            research.finish(key, result)
+        except Exception as exc:
+            message = (
+                str(exc)
+                if period == "IS" and isinstance(exc, ValueError)
+                else "실행 환경과 데이터 파일을 확인하세요"
+            )
+            research.finish(key, {"status": "ERROR", "message": message})
+        finally:
+            run_progress.pop(key, None)
 
     @router.post("/run")
     def submit(r: Run, tasks: BackgroundTasks):
@@ -219,7 +219,11 @@ def install(app, drafts):
             source = research.latest_is(db, r.draft)
         if r.period not in ("IS", "Test"):
             raise ValueError("지원하지 않는 평가 구간")
-        pool = snapshot(strict=r.period == "Test", refresh=True)
+        from registry.pool import comparison_pool
+
+        pool = comparison_pool(
+            research, snapshot(strict=r.period == "Test", refresh=True), r.draft
+        )
         if r.period == "Test":
             if not source or source["status"] != "PASS":
                 raise ValueError("먼저 IS를 통과하세요")
@@ -243,15 +247,22 @@ def install(app, drafts):
             tasks.add_task(execute, key, spec, r.period, pool)
         return {"id": key}
 
+    def pool_view(pool):
+        from registry.pool import pending_checks
+
+        view = {k: v for k, v in pool.items() if k != "series"}
+        view["pending_checks"] = pending_checks(research, pool)
+        return view
+
     @router.get("/pool")
     def shared():
         pool = snapshot()
-        return {k: v for k, v in pool.items() if k != "series"}
+        return pool_view(pool)
 
     @router.post("/pool/sync")
     def sync():
         pool = snapshot(refresh=True)
-        return {k: v for k, v in pool.items() if k != "series"}
+        return pool_view(pool)
 
     @router.get("/pool/pairs")
     def pairs():

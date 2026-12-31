@@ -17,7 +17,7 @@ def test_status_import(tmp_path, monkeypatch):
     )
     m.to_parquet(tmp_path / "2015.parquet")
     m.attrs["data_version"] = prep.data_version()
-    monkeypatch.setattr(research, "load_market", lambda *args: m.copy())
+    monkeypatch.setattr(research, "load_market", lambda *args, **kwargs: m.copy())
     src = tmp_path / "status.csv"
     header = "date,code,is_managed,halted,liquidating\n"
     row = "2015-01-02,000001_2,,false,1\n"
@@ -51,7 +51,7 @@ def test_recovery_inputs_versioned_and_period_limited(tmp_path, monkeypatch):
     monkeypatch.setattr(prep, "OUT_DIR", tmp_path)
     market = pd.DataFrame()
     market.attrs["data_version"] = prep.data_version()
-    monkeypatch.setattr(research, "load_market", lambda *args: market.copy())
+    monkeypatch.setattr(research, "load_market", lambda *args, **kwargs: market.copy())
     path = tmp_path / "recoveries.parquet"
     payments = pd.DataFrame(
         dict(

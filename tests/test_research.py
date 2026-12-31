@@ -54,3 +54,36 @@ def test_short_history_is_incomplete_with_reason(monkeypatch, strategy_payload, 
     else:
         assert result["status"] == "INCOMPLETE"
         assert f"{left}일뿐" in result["message"] and f"시작일 {short}거래일" in result["message"]
+
+
+def test_market_cache_invalidation_and_test_isolation(tmp_path, monkeypatch):
+    monkeypatch.setattr(research.prep, "OUT_DIR", tmp_path)
+    monkeypatch.setattr(research, "research_version", lambda: "synthetic-1")
+    monkeypatch.setattr(research, "read_market", sample_market)
+    cache = research.MarketCache()
+    first = cache.load("IS")
+    assert cache.load("IS") is first
+    for name in ("2019.parquet", "meta.json", "status.parquet", "recoveries.parquet"):
+        (tmp_path / name).write_bytes(b"replacement")
+        second = cache.load("IS")
+        assert second is not first
+        first = second
+    assert cache.load("Test").date.max().year == 2024
+    assert cache.frame is None
+    assert cache.load("IS").date.max().year == 2021
+
+
+def test_cached_parallel_is_matches_serial(strategy_payload, monkeypatch):
+    import json
+    market = sample_market("IS")
+    market = market[market.date < "2015-08-01"].copy()
+    monkeypatch.setattr(research, "read_market", lambda period: market)
+    monkeypatch.setattr(research, "_market_key", lambda: ("synthetic-1", ()))
+    cache = research.MarketCache()
+    pool = dict(items=[], series={}, commit="sample")
+    for universe, expression in [("all", "rank(close)"), ("all", "rank(ret)"), ("kospi", "rank(close)")]:
+        spec = parse_spec(dict(strategy_payload, universe=universe, expression=expression, neutralize="size"))
+        serial = evaluate(spec, "IS", pool, workers=1)
+        parallel = evaluate(spec, "IS", pool, cache=cache, workers=2)
+        assert json.dumps(parallel, sort_keys=True) == json.dumps(serial, sort_keys=True)
+        assert cache.universe == universe

@@ -44,3 +44,11 @@ def sample_market(period):
     )
     frame.attrs["data_version"] = "synthetic-1"
     return frame
+
+
+def evaluate_sample(*args, **kwargs):
+    """Child process entry for the isolated browser smoke test."""
+    from registry import research
+    research.read_market = sample_market
+    research._market_key = lambda: ("synthetic-1", ())
+    return research.evaluate(*args, **kwargs)
