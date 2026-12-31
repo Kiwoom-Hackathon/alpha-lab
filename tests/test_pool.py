@@ -177,3 +177,58 @@ def test_approved_session_intersection(tmp_path, monkeypatch):
     validate([(a, s)])
     with pytest.raises(ValueError):
         validate([(a, s.drop(s.index[2]))])
+
+
+def test_pending_is_peers_are_private_deduplicated_and_block_duplicates(
+    tmp_path, strategy_payload, passing_metrics, monkeypatch
+):
+    from contracts import parse_spec
+    from registry import pool
+    from registry.gates import compare_pool, evaluate_is
+    from registry.service import Research
+    from translator.drafts import DraftStore
+
+    store = DraftStore(tmp_path / "local.db", "alice")
+    store.initialize()
+    service = Research(store)
+    service.initialize()
+    monkeypatch.setattr(pool, "research_version", lambda: "sample")
+    dates = pd.bdate_range("2017-01-01", periods=260)
+    series = pd.Series(np.arange(260) / 10000, index=dates)
+    result = {
+        "status": "PASS", "metrics": passing_metrics, "engine_version": ENGINE,
+        "policy": pool.load_policy(), "data_version": "sample",
+        "criteria_version": pool.CRITERIA,
+        "excess": dict(zip(dates.strftime("%Y-%m-%d"), series.tolist())),
+    }
+
+    def candidate(name):
+        spec = {**strategy_payload, "expression": name}
+        draft = store.save(name, spec, None)["draft_id"]
+        service.approve(draft, 1)
+        source = service.reserve(draft, "IS", name+"-is")
+        service.finish(source, result)
+        service.finish(service.reserve(draft, "Test", name+"-test", source), {
+            **result, "excess": {}, "secret": "sealed",
+        })
+        return draft, service.history()[0]["candidate"]
+
+    first, key = candidate("rank(close)")
+    empty = {"series": {}, "items": [], "commit": "a"*40}
+    assert not pool.comparison_pool(service, empty, first)["series"]
+    assert not pool.pending_peers(Research(DraftStore(store.path, "bob")), empty)
+    assert pool.comparison_pool(service, {**empty,"series":None}, first)["series"] is None
+    stale = pool.comparison_pool(service, {**empty,"series":None}, "different")
+    assert stale["series"] is None and key in stale["pending_series"]
+    peers = pool.comparison_pool(service, empty, "different")
+    assert list(peers["series"]) == [key] and not empty["series"]
+    assert list(pool.comparison_pool(service, peers, "different")["series"]) == [key]
+    assert not pool.pending_peers(service, peers)
+    metrics = {**passing_metrics, **compare_pool(series, peers["series"])}
+    assert evaluate_is(metrics)["checks"]["peer_corr"]["status"] == "FAIL"
+    with pytest.raises(ValueError, match="재검증"):
+        pool.recheck(result, peers, parse_spec(strategy_payload))
+    candidate("rank(open)")
+    assert pool.pending_checks(service, empty)[key]["max_corr"] == pytest.approx(1)
+    with pytest.raises(ValueError, match="재검증"):
+        pool.export_candidate(service, key, empty)

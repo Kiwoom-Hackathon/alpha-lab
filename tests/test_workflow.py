@@ -23,7 +23,7 @@ def test_http_flow(tmp_path, strategy_payload, monkeypatch):
     monkeypatch.setattr(api, "snapshot", lambda **kwargs: {})
     monkeypatch.setattr(api, "research_version", lambda: "fixture")
     monkeypatch.setattr("registry.pool.recheck", lambda *args: None)
-    monkeypatch.setattr(api, "evaluate", fake)
+    monkeypatch.setattr(api.BacktestWorker, "run", staticmethod(fake))
     with TestClient(
         create_app(tmp_path / "a.db", auto_prepare=False), base_url="http://127.0.0.1:8000"
     ) as c:

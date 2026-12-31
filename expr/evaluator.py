@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 
 from data.market import validate_eligible, validate_market
+
 from .parser import parse_expression
 
 
@@ -62,15 +63,44 @@ def evaluate_expression(text, market, eligible, *, neutralize="none"):
     tree = parse_expression(text)
     validate_market(market)
     validate_eligible(market, eligible)
-    if neutralize not in ("none", "size"):
-        raise ValueError("중립화 설정 오류")
-    keys = pd.MultiIndex.from_frame(market[["date", "code"]])
-    mask = (
-        pd.Series(eligible.to_numpy(dtype=bool), index=keys)
-        .unstack()
-        .fillna(False)
-        .astype(bool)
-    )
+    return ScoreGrid(market, eligible).evaluate(tree, neutralize)
+
+
+class ScoreGrid:
+    """Shared date/security coordinates for multiple formulas on one market."""
+
+    def __init__(self, market, eligible):
+        self.market = market
+        self.eligible = eligible
+        keys = pd.MultiIndex.from_frame(market[["date", "code"]])
+        self.mask = (
+            pd.Series(eligible.to_numpy(dtype=bool), index=keys)
+            .unstack()
+            .fillna(False)
+            .astype(bool)
+        )
+        self.coordinates = (
+            self.mask.index.get_indexer(market.date),
+            self.mask.columns.get_indexer(market.code),
+        )
+        self.buckets = None
+
+    def matrix(self, values):
+        data = np.full(self.mask.shape, np.nan)
+        data[self.coordinates] = values.to_numpy(dtype=float)
+        return pd.DataFrame(data, index=self.mask.index, columns=self.mask.columns)
+
+    def evaluate(self, tree, neutralize):
+        if neutralize not in ("none", "size"):
+            raise ValueError("중립화 설정 오류")
+        if neutralize == "size" and self.buckets is None:
+            pct = self.market.mcap.where(self.eligible).groupby(self.market.date).rank(pct=True)
+            self.buckets = np.ceil(pct * 5)
+        return _score(tree, self, neutralize)
+
+
+def _score(tree, grid, neutralize):
+    market, mask = grid.market, grid.mask
 
     def wide(value):
         if isinstance(value, pd.DataFrame):
@@ -80,8 +110,7 @@ def evaluate_expression(text, market, eligible, *, neutralize="none"):
     def visit(node):
         if isinstance(node, ast.Name):
             return (
-                pd.Series(market[node.id].to_numpy(dtype=float), index=keys)
-                .unstack()
+                grid.matrix(market[node.id])
                 .replace([np.inf, -np.inf], np.nan)
             )
         if isinstance(node, ast.Constant):
@@ -143,18 +172,19 @@ def evaluate_expression(text, market, eligible, *, neutralize="none"):
             }[name](x, y)
         return result.replace([np.inf, -np.inf], np.nan)
 
-    matrix = visit(tree.body).where(mask)
-    values = matrix.to_numpy()[
-        matrix.index.get_indexer(market.date), matrix.columns.get_indexer(market.code)
-    ]
+    try:
+        matrix = visit(tree.body).where(mask)
+    finally:
+        # Break the recursive closure that otherwise retains the full market.
+        visit = None
+    values = matrix.to_numpy()[grid.coordinates]
     score = pd.Series(values, index=market.index, dtype=float)
     if neutralize == "size":
-        pct = market.mcap.where(eligible).groupby(market.date).rank(pct=True)
-        groups = score.groupby([market.date, np.ceil(pct * 5)])
+        groups = score.groupby([market.date, grid.buckets])
         score = (
             ((groups.rank() - 1) / (groups.transform("count") - 1))
             .fillna(0.5)
-            .where(score.notna() & pct.notna())
+            .where(score.notna() & grid.buckets.notna())
         )
     return market[["date", "code"]].assign(alpha_score=score)
 

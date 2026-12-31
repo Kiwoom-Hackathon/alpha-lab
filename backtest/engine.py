@@ -1,6 +1,7 @@
 """Long-only, next-open research simulation. No order routing."""
 
 import math
+from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
@@ -99,30 +100,72 @@ def trade(price, qty, side, costs, exempt=False):
     return (-1 if buy else 1) * qty * fill - fee - tax, fill, fee, tax
 
 
+@dataclass
+class TradingDay:
+    date: pd.Timestamp
+    table: pd.DataFrame
+    positions: np.ndarray
+    benchmark: float
+    unverified: set
+
+
+class PreparedMarket:
+    """Read-only daily inputs shared within one evaluation, never across requests."""
+
+    def __init__(self, market, eligible, period):
+        validate_market(market)
+        validate_eligible(market, eligible)
+        self.market, self.eligible, self.period = market, eligible, period
+        columns = "date code value adj_factor ret raw_open raw_close base_price market sec_type open_tradable traded halted liquidating is_managed adj_unverified".split()
+        m = market[[c for c in columns if c in market]].copy(deep=False)
+        m.attrs = {}
+        m["allowed"] = eligible
+        m["position"] = np.arange(len(m))
+        m = m.sort_values(["date", "code"])
+        groups = m.groupby("code")
+        m["heat"] = m.value / groups.value.transform(
+            lambda s: s.shift().rolling(20).mean()
+        )
+        m["factor"] = m.adj_factor / groups.adj_factor.shift()
+        m["bench"] = m.ret.where(groups.allowed.shift().eq(True))
+        m = m[m.date.between(*PERIODS[period])]
+        self.unknown = m.reindex(columns=["halted", "liquidating", "is_managed"]).isna().any().any()
+        self.days = []
+        for date, rows in m.groupby("date", sort=True):
+            table = rows.set_index("code")
+            unverified = set()
+            if "adj_unverified" in table:
+                unverified = {
+                    code.split("_")[0]
+                    for code in table.index[table.adj_unverified.fillna(False)]
+                }
+            positions = table.pop("position").to_numpy()
+            benchmark = table.pop("bench").mean()
+            self.days.append(TradingDay(date, table, positions, benchmark, unverified))
+
+    def with_scores(self, scores):
+        validate_scores(self.market, scores)
+        values = scores.alpha_score.where(self.eligible).to_numpy()
+        valid = pd.notna(values)
+        for i, day in enumerate(self.days):
+            if valid[day.positions].any():
+                return self.days[i:], values
+        raise ValueError("평가 구간에 유효한 점수가 없습니다")
+
+
 def run_backtest(spec, market, scores, eligible, config, *, offset=None):
-    validate_market(market)
-    validate_eligible(market, eligible)
-    validate_scores(market, scores)
-    if spec.unsupported or config.order_policy != "hold":
+    prepared = PreparedMarket(market, eligible, config.period)
+    return simulate_path(spec, prepared, prepared.with_scores(scores), config, offset=offset)
+
+
+def simulate_path(spec, prepared, scored, config, *, offset=None):
+    if spec.unsupported or config.order_policy != "hold" or prepared.period != config.period:
         raise ValueError("미지원 전략 또는 주문 정책")
     offset = config.start_offsets[0] if offset is None else offset
     if offset not in config.start_offsets or offset >= spec.rebalance_days:
         raise ValueError("시작일 설정 오류")
-    start, end = PERIODS[config.period]
-    m = market.assign(
-        score=scores.alpha_score.where(eligible), allowed=eligible
-    ).sort_values(["date", "code"])
-    m.attrs = {}  # pandas deep-copies attrs on every operation
-    m["heat"] = m.value / m.groupby("code").value.transform(
-        lambda s: s.shift().rolling(20).mean()
-    )
-    m["factor"] = m.adj_factor / m.groupby("code").adj_factor.shift()
-    m["bench"] = m.ret.where(m.groupby("code").allowed.shift().eq(True))
-    m = m[m.date.between(start, end)]
-    first = m.loc[m.score.notna(), "date"].min()
-    if pd.isna(first):
-        raise ValueError("평가 구간에 유효한 점수가 없습니다")
-    days = m[m.date >= first].groupby("date", sort=True)
+    market = prepared.market
+    days, values = scored
     cash = prior = float(config.initial_cash)
     held, marks, pending = {}, {}, set()
     target, signal = None, None
@@ -130,18 +173,16 @@ def run_backtest(spec, market, scores, eligible, config, *, offset=None):
     notices = set()
     written_off = set()
     recoveries = market.attrs.get("recoveries", {})
-    if m.reindex(columns=["halted", "liquidating", "is_managed"]).isna().any().any():
+    if prepared.unknown:
         warnings.add("거래정지·정리매매·관리종목 이력 미확인")
-    for i, (date, rows) in enumerate(days):
+    for i, day in enumerate(days):
         if i < offset:
             continue
-        table = rows.set_index("code")
-        unverified = set()
-        if "adj_unverified" in table:
-            unverified = {
-                code.split("_")[0]
-                for code in table.index[table.adj_unverified.fillna(False)]
-            }
+        date, table, unverified = day.date, day.table, day.unverified
+        factor = table.factor.to_numpy()
+        traded = table.traded.to_numpy()
+        halted = table.halted.to_numpy() if "halted" in table else None
+        closes = table.raw_close.to_numpy()
         released = 0
         if target is not None:
             released = len(written_off)
@@ -163,10 +204,11 @@ def run_backtest(spec, market, scores, eligible, config, *, offset=None):
                 continue
             if c.split("_")[0] in unverified:
                 warnings.add("확인되지 않은 권리 조정")
-            ratio = table.at[c, "factor"]
+            pos = table.index.get_loc(c)
+            ratio = factor[pos]
             if pd.isna(ratio) or not np.isfinite(ratio) or ratio <= 0:
                 warnings.add("확인되지 않은 권리 조정")
-            elif not np.isclose(ratio, 1):
+            elif ratio != 1 and not np.isclose(ratio, 1):
                 adjusted = held[c] * ratio
                 if not math.isclose(adjusted, round(adjusted), abs_tol=1e-6):
                     notices.add("1주 미만 단주 반올림")
@@ -174,10 +216,8 @@ def run_backtest(spec, market, scores, eligible, config, *, offset=None):
                 if not held[c]:
                     del held[c]
                     pending.discard(c)
-            if not table.at[c, "traded"] or (
-                "halted" in table
-                and pd.notna(table.at[c, "halted"])
-                and table.at[c, "halted"]
+            if not traded[pos] or (
+                halted is not None and pd.notna(halted[pos]) and halted[pos]
             ):
                 notices.add("보유 종목 거래 중단")
         turnover = friction = 0.0
@@ -250,8 +290,9 @@ def run_backtest(spec, market, scores, eligible, config, *, offset=None):
                 )
         total = 0.0
         for c, q in held.items():
-            if c in table.index and table.at[c, "raw_close"] > 0:
-                marks[c] = table.at[c, "raw_close"]
+            close = closes[table.index.get_loc(c)] if c in table.index else 0
+            if close > 0:
+                marks[c] = close
             else:
                 warnings.add("종가 누락")
             mark = marks.get(c, 0.0)
@@ -261,7 +302,7 @@ def run_backtest(spec, market, scores, eligible, config, *, offset=None):
         if nav <= 0:
             raise ValueError("순자산 손실")
         net = nav / prior - 1
-        benchmark = table.bench.mean()
+        benchmark = day.benchmark
         if pd.isna(benchmark):
             warnings.add("벤치마크 자료 부족")
         daily.append(
@@ -281,7 +322,8 @@ def run_backtest(spec, market, scores, eligible, config, *, offset=None):
         prior = nav
         target = None
         if (i - offset) % spec.rebalance_days == 0:
-            ranked = table.score.dropna().sort_values(ascending=False, kind="stable")
+            score = pd.Series(values[day.positions], index=table.index)
+            ranked = score.dropna().sort_values(ascending=False, kind="stable")
             hot = table.loc[table.allowed, "heat"].dropna()
             blocked = set(hot.nlargest(math.ceil(0.1 * len(hot))).index)
             if "liquidating" in table:

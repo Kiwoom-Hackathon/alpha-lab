@@ -89,6 +89,7 @@ type Shared = {
   is_metrics: { net_excess: number; mdd: number };
 };
 type Pool = {
+  pending_checks?: Record<string, { count: number; max_corr: number | null; incomplete: boolean }>;
   items: Shared[];
   commit: string | null;
   updated?: string;
@@ -149,6 +150,45 @@ async function api(path: string, body?: unknown) {
   return response.json();
 }
 const pct = (x?: number) => (x == null ? "—" : (100 * x).toFixed(2) + "%");
+const draftTabs = [
+  "전체",
+  "검토 대기",
+  "IS 미실행",
+  "진행 중",
+  "IS 실패",
+  "IS 통과",
+  "TEST 실패",
+  "TEST 통과",
+  "확인 필요",
+];
+function draftState(draft: Draft, run?: Run) {
+  if (!run) {
+    const text =
+      draft.status === "approved"
+        ? "IS 미실행"
+        : labels[draft.status] || draft.status;
+    return {
+      text,
+      group: draft.status === "unsupported" ? "확인 필요" : text,
+      tone: draft.status === "approved" ? "idle" : draft.status,
+    };
+  }
+  const stage = run.period.toUpperCase();
+  const tone = run.status;
+  if (tone === "RUNNING")
+    return { text: stage + " 진행 중", group: "진행 중", tone };
+  if (stage === "IS" && tone === "PASS" && !run.current)
+    return { text: "IS 재실행 필요", group: "확인 필요", tone: "INCOMPLETE" };
+  if (tone === "PASS" || tone === "FAIL") {
+    const text = stage + (tone === "PASS" ? " 통과" : " 실패");
+    return { text, group: text, tone };
+  }
+  return {
+    text: stage + " " + (labels[tone] || tone),
+    group: "확인 필요",
+    tone,
+  };
+}
 const badge = (s: string) => (
   <span className={"tag " + s}>{labels[s] || s}</span>
 );
@@ -194,6 +234,15 @@ function Table<T>({ data, columns }: { data: T[]; columns: ColumnDef<T>[] }) {
     </div>
   );
 }
+const metricHelp: Record<string, string> = {
+  net_excess: "비용을 뺀 누적 수익률과 동일가중 벤치마크의 차이",
+  stress_excess: "주문마다 슬리피지 0.5%를 적용한 초과수익",
+  mdd_gap: "전략의 최대 손실폭에서 벤치마크의 최대 손실폭을 뺀 값",
+  positive_years: "벤치마크보다 수익률이 높았던 연도 수",
+  random_percentile: "무작위로 종목을 뽑은 전략 중 이 전략이 앞선 비율",
+  nw_t_before_cost: "수익률의 시차 상관을 보정한 비용 전 초과수익의 t값",
+  peer_corr: "공용 알파와 내 등록 대기 후보를 포함한 일별 초과수익 최대 상관",
+};
 function Details({ run, other }: { run: Run; other?: Run }) {
   const [points, set] = useState<Row[]>([]),
     [second, setSecond] = useState<Row[]>(),
@@ -229,8 +278,13 @@ function Details({ run, other }: { run: Run; other?: Run }) {
         </small>
       </section>
       {m.random_affected > 0 && !m.random_missing && (
-        <p className={checks?.random_percentile?.status === "INCOMPLETE" ? "warn" : ""}>
-          무작위 비교군 {m.random_total}회 중 {m.random_affected}회 손익 차이 · 가격 유지 {pct(m.random_lower)} · 전액 손실 {pct(m.random_upper)}
+        <p
+          className={
+            checks?.random_percentile?.status === "INCOMPLETE" ? "warn" : ""
+          }
+        >
+          무작위 비교군 {m.random_total}회 중 {m.random_affected}회 손익 차이 ·
+          가격 유지 {pct(m.random_lower)} · 전액 손실 {pct(m.random_upper)}
         </p>
       )}
       {m.warnings?.map((s: string) => (
@@ -238,27 +292,55 @@ function Details({ run, other }: { run: Run; other?: Run }) {
           통과 차단 · {s}
         </p>
       ))}
-      {m.notices?.map((s: string) => <p key={s}>기록 · {s}</p>)}
-      {Object.entries(checks || {})
-        .filter(([, c]) => c.status !== "PASS")
-        .map(([k, c]) => (
-          <p key={k} className="warn">
-            {labels[k]} · {labels[c.status] || "탈락"} · 기준 {c.rule}
-          </p>
-        ))}
+      {m.notices?.map((s: string) => (
+        <p key={s}>기록 · {s}</p>
+      ))}
       <div className="metrics">
         {[
-          ["누적 수익", pct(m.net_return)],
-          ["초과수익", pct(m.net_excess)],
-          ["최대 낙폭", pct(m.mdd)],
-          ["최대 상관", m.peer_corr?.toFixed(3) ?? "—"],
-        ].map(([k, v]) => (
+          ["누적 수익", pct(m.net_return), "비용을 뺀 전체 기간 수익률"],
+          ["초과수익", pct(m.net_excess), "벤치마크 대비 수익률 차이"],
+          ["최대 낙폭", pct(m.mdd), "고점 대비 가장 큰 하락률"],
+          [
+            "최대 상관",
+            m.peer_corr?.toFixed(3) ?? "—",
+            "평가 시점의 비교 대상 중 최대 상관",
+          ],
+        ].map(([k, v, help]) => (
           <div key={k}>
             <small>{k}</small>
             <strong>{v}</strong>
+            <small>{help}</small>
           </div>
         ))}
       </div>
+      <h3>평가 지표</h3>
+      {Object.entries(checks || {}).map(([k, c]) => {
+        const value =
+          c.value != null
+            ? k === "positive_years"
+              ? c.value + "년"
+              : c.value.toFixed(4)
+            : k === "peer_corr" &&
+                m.pool_checked &&
+                !Object.keys(m.peers || {}).length &&
+                c.status === "PASS"
+              ? "비교 대상 없음"
+              : k === "random_percentile" &&
+                  !m.random_missing &&
+                  m.random_lower != null &&
+                  m.random_upper != null
+                ? pct(m.random_lower) + " ~ " + pct(m.random_upper)
+                : "—";
+        return (
+          <div className="criterion" key={k}>
+            <b>{labels[k] || k}</b>
+            <span>{value}</span>
+            <small>기준 {c.rule}</small>
+            {badge(c.status)}
+            <small className="meaning">{metricHelp[k]}</small>
+          </div>
+        );
+      })}
       <h3>누적 수익률</h3>
       {error}
       {other && (
@@ -275,16 +357,7 @@ function Details({ run, other }: { run: Run; other?: Run }) {
       )}
       <Chart rows={points} compare={second} />
       <details>
-        <summary>검증 기준과 연도별 성과</summary>
-        {Object.entries(checks || {}).map(([k, c]) => (
-          <div className="line" key={k}>
-            <span>{labels[k]}</span>
-            <code>
-              {c.value?.toFixed(4) ?? "—"} {c.rule}
-            </code>
-            {badge(c.status)}
-          </div>
-        ))}
+        <summary>연도별 성과와 참고 지표</summary>
         <p>
           가장 유사한 전략 · {m.closest || "없음"}　기준 v
           {run.result.criteria_version}　풀{" "}
@@ -297,17 +370,62 @@ function Details({ run, other }: { run: Run; other?: Run }) {
             {y}년 초과수익 <code>{pct(v)}</code>
           </div>
         ))}
-        <p>
-          연환산 {pct(m.annualized)} · 회전율 {pct(m.turnover)} · 9일 중앙값{" "}
-          {pct(m.nine_day_median)} · 9일 양수 비율 {pct(m.nine_day_positive)} ·
-          9일 하위 5% {pct(m.nine_day_p05)}
-        </p>
         <h3>참고 지표</h3>
-        <p>
-          IR {m.ir?.toFixed(3) ?? "—"} · IC {m.ic?.toFixed(3) ?? "—"} · ICIR{" "}
-          {m.icir?.toFixed(3) ?? "—"} · Rank IC {m.rank_ic?.toFixed(3) ?? "—"}
-        </p>
-        <p>수익 거래 중 상위 5개 기여율 {pct(m.top5_gain_share)}</p>
+        <div className="references">
+          {[
+            [
+              "연환산 수익률",
+              pct(m.annualized),
+              "252거래일 기준으로 환산한 복리 수익률",
+            ],
+            ["회전율", pct(m.turnover), "하루 평균 포트폴리오 매매 비율"],
+            [
+              "9일 중앙값",
+              pct(m.nine_day_median),
+              "9거래일 수익률을 정렬했을 때 가운데 값",
+            ],
+            [
+              "9일 양수 비율",
+              pct(m.nine_day_positive),
+              "9거래일 동안 수익이 난 구간의 비율",
+            ],
+            [
+              "9일 하위 5%",
+              pct(m.nine_day_p05),
+              "9거래일 수익률 중 하위 5%의 경계값",
+            ],
+            [
+              "상위 5개 기여율",
+              pct(m.top5_gain_share),
+              "전체 실현 이익 중 가장 큰 이익 5건의 비중",
+            ],
+            [
+              "IR",
+              m.ir?.toFixed(3) ?? "—",
+              "초과수익의 변동성 대비 연환산 성과",
+            ],
+            [
+              "IC",
+              m.ic?.toFixed(3) ?? "—",
+              "전략 점수와 다음 날 수익률의 평균 상관계수",
+            ],
+            [
+              "ICIR",
+              m.icir?.toFixed(3) ?? "—",
+              "일별 IC 평균을 표준편차로 나눈 값",
+            ],
+            [
+              "Rank IC",
+              m.rank_ic?.toFixed(3) ?? "—",
+              "점수 순위와 다음 날 수익률 순위의 평균 상관계수",
+            ],
+          ].map(([key, value, help]) => (
+            <div key={key}>
+              <b>{key}</b> {value}
+              <small>{help}</small>
+            </div>
+          ))}
+        </div>
         {Object.entries(m.sensitivity || {}).length > 0 && (
           <h3>첫 번째 창 길이 변경 시 초과수익</h3>
         )}
@@ -328,7 +446,9 @@ function RunProgress({ run }: { run: Run }) {
     <section className="run-progress" aria-label="백테스트 진행 상황">
       <div className="row">
         <strong title={label}>{label}</strong>
-        <span>{p ? `${Math.floor((100 * p.done) / p.total)}%` : "대기 중"}</span>
+        <span>
+          {p ? `${Math.floor((100 * p.done) / p.total)}%` : "대기 중"}
+        </span>
       </div>
       <progress
         aria-label={label}
@@ -340,6 +460,14 @@ function RunProgress({ run }: { run: Run }) {
     </section>
   );
 }
+
+type Batch = {
+  author: string;
+  items: { draft: string; request: string }[];
+  index: number;
+  runId?: string;
+};
+const batchKey = "alpha-lab:is-batch";
 
 function App() {
   const [job, setJob] = useState<ImportState>({
@@ -368,17 +496,128 @@ function App() {
     [pending, toggle] = useState(false),
     [picked, pick] = useState<string[]>([]);
   const [query, setQuery] = useState("");
-  const visibleDrafts = drafts.filter(({ spec }) =>
-    [spec.intent, spec.expression].some((value) =>
-      value.toLowerCase().includes(query.trim().toLowerCase()),
-    ),
-  );
+  const [category, setCategory] = useState("전체");
+  // The history API returns newest first, including IS reruns after Test.
+  const latest = new Map<string, Run>();
+  for (const run of runs) {
+    if (!latest.has(run.draft)) latest.set(run.draft, run);
+  }
+  const draftQuery = query.trim().toLowerCase();
+  const matches = drafts
+    .filter(({ spec }) =>
+      [spec.intent, spec.expression].some((value) =>
+        value.toLowerCase().includes(draftQuery),
+      ),
+    )
+    .map((d) => ({ d, state: draftState(d, latest.get(d.id)) }));
+  const counts = new Map<string, number>([["전체", matches.length]]);
+  for (const { state } of matches)
+    counts.set(state.group, (counts.get(state.group) || 0) + 1);
+  const visibleDrafts =
+    category === "전체"
+      ? matches
+      : matches.filter(({ state }) => state.group === category);
   const draft = drafts.find((d) => d.id === selected);
   const history = runs.filter((r) => r.draft === selected);
   const last = history.find((r) => r.period === "IS"),
     test = history.find((r) => r.source === last?.id && r.period === "Test");
   const outdated = last?.status === "PASS" && !last.current;
   const active = runs.some((r) => r.status === "RUNNING");
+  const [checked, setChecked] = useState<string[]>([]);
+  const [batch, setBatch] = useState<Batch | null>(() =>
+    JSON.parse(sessionStorage.getItem(batchKey) || "null"),
+  );
+  function updateBatch(next: Batch | null) {
+    if (next) sessionStorage.setItem(batchKey, JSON.stringify(next));
+    else sessionStorage.removeItem(batchKey);
+    setBatch(next);
+  }
+  const selectable = visibleDrafts
+    .filter(
+      ({ d, state }) => d.status !== "unsupported" && state.tone !== "RUNNING",
+    )
+    .map(({ d }) => d.id);
+  const allChecked =
+    selectable.length > 0 && selectable.every((id) => checked.includes(id));
+  const chosen = drafts.filter((d) => checked.includes(d.id));
+  const waiting = chosen.filter((d) => d.status === "pending");
+  const approved = chosen.filter((d) => d.status === "approved");
+
+  async function approveSelected() {
+    const errors: string[] = [];
+    for (const d of waiting) {
+      try {
+        await api("approve", { draft: d.id, version: d.version });
+      } catch (e) {
+        errors.push(d.spec.intent + " · " + (e as Error).message);
+      }
+    }
+    await refresh();
+    if (errors.length) fail(errors.join(" / "));
+    setCategory(
+      errors.length || approved.some((d) => latest.has(d.id))
+        ? "전체"
+        : "IS 미실행",
+    );
+    notify(
+      `${waiting.length - errors.length}개 승인 완료 · 선택을 유지했습니다.`,
+    );
+  }
+  function startBatch() {
+    const reruns = approved.filter((d) => latest.has(d.id)).length;
+    if (
+      reruns &&
+      !window.confirm(
+        `기존 실행 기록이 있는 ${reruns}개를 포함해 총 ${approved.length}개의 IS를 검증할까요?`,
+      )
+    )
+      return;
+    updateBatch({
+      author,
+      index: 0,
+      items: approved.map((d) => ({
+        draft: d.id,
+        request: crypto.randomUUID(),
+      })),
+    });
+    setChecked([]);
+    setCategory("전체");
+    notify("");
+    fail("");
+  }
+  // Keep one request ID per item so a reload during submission is idempotent.
+  useEffect(() => {
+    if (!batch || !author || busy) return;
+    if (batch.author !== author) {
+      updateBatch(null);
+      return;
+    }
+    if (batch.runId) {
+      const run = runs.find((r) => r.id === batch.runId);
+      if (!run || run.status === "RUNNING") return;
+      const index = batch.index + 1;
+      if (index === batch.items.length) {
+        updateBatch(null);
+        notify(`순차 IS 검증 종료 · ${index}개 처리 완료`);
+      } else updateBatch({ ...batch, index, runId: undefined });
+      return;
+    }
+    if (active || !ready) return;
+    action(async () => {
+      try {
+        const response = await api("run", {
+          ...batch.items[batch.index],
+          period: "IS",
+        });
+        updateBatch({ ...batch, runId: response.id });
+      } catch (e) {
+        setChecked(batch.items.slice(batch.index).map((item) => item.draft));
+        updateBatch(null);
+        throw e;
+      }
+      await refresh();
+    });
+  }, [batch, author, busy, runs, active, ready]);
   async function refresh() {
     const v = await api("state");
     setDrafts(v.drafts);
@@ -411,14 +650,14 @@ function App() {
     });
   }, []);
   useEffect(() => {
-    if (active || job.status === "running") {
+    if (active || batch?.runId || job.status === "running") {
       const t = setInterval(
         () => refresh().catch((e) => fail(e.message)),
         2000,
       );
       return () => clearInterval(t);
     }
-  }, [active, job.status]);
+  }, [active, batch?.runId, job.status]);
   function open(d: string) {
     select(d);
     editSpec(null);
@@ -618,14 +857,40 @@ function App() {
           </p>
         )}
         {notice && <p>{notice}</p>}
+        {batch && (
+          <div className="queue" role="status">
+            <strong>
+              순차 IS 검증 · {batch.index + 1} / {batch.items.length}
+            </strong>
+            <small>
+              대기 {batch.items.length - batch.index - 1}개 · 완료될 때까지 탭을
+              열어 두세요
+            </small>
+            <button
+              className="link"
+              disabled={busy}
+              onClick={() => {
+                updateBatch(null);
+                notify("대기를 취소했습니다. 이미 시작한 검증은 계속됩니다.");
+              }}
+            >
+              남은 대기 취소
+            </button>
+          </div>
+        )}
         {runs
           .filter((r) => r.status === "RUNNING")
-          .map((r) => <RunProgress key={r.id} run={r} />)}
+          .map((r) => (
+            <RunProgress key={r.id} run={r} />
+          ))}
         {tab === 3 && <DataSetup job={job} ready={ready} />}
         {tab === 0 && (
           <>
             {ready && !job.hasStatus && (
-              <p className="warn">status.parquet이 없어 관리종목 여부가 미확인인 코스피 종목은 제외됩니다. 정식 통과에는 거래 상태 이력이 필요합니다.</p>
+              <p className="warn">
+                status.parquet이 없어 관리종목 여부가 미확인인 코스피 종목은
+                제외됩니다. 정식 통과에는 거래 상태 이력이 필요합니다.
+              </p>
             )}
             {!ready && (
               <p className="warn">
@@ -699,37 +964,127 @@ function App() {
                       </button>
                     </div>
                     {drafts.length > 0 && (
-                      <div className="finder">
-                        <Search size={17} />
-                        <input
-                          type="search"
-                          aria-label="초안 검색"
-                          placeholder="전략 이름 또는 수식 검색"
-                          value={query}
-                          onChange={(e) => setQuery(e.target.value)}
-                        />
-                      </div>
+                      <>
+                        <div
+                          className="draft-tabs"
+                          role="group"
+                          aria-label="검증 상태별 필터"
+                        >
+                          {draftTabs.map((name) => (
+                            <button
+                              key={name}
+                              aria-pressed={category === name}
+                              onClick={() => {
+                                setCategory(name);
+                                setChecked([]);
+                              }}
+                            >
+                              {name} <span>{counts.get(name) || 0}</span>
+                            </button>
+                          ))}
+                        </div>
+                        <div className="finder">
+                          <Search size={17} />
+                          <input
+                            type="search"
+                            aria-label="초안 검색"
+                            placeholder="전략 이름 또는 수식 검색"
+                            value={query}
+                            onChange={(e) => {
+                              setQuery(e.target.value);
+                              setChecked([]);
+                            }}
+                          />
+                        </div>
+                        <div className="batch-bar">
+                          <label>
+                            <input
+                              type="checkbox"
+                              checked={allChecked}
+                              disabled={busy || !selectable.length}
+                              onChange={() =>
+                                setChecked(allChecked ? [] : selectable)
+                              }
+                            />
+                            현재 목록 전체 선택
+                          </label>
+                          {chosen.length > 0 && (
+                            <strong>{chosen.length}개 선택</strong>
+                          )}
+                          {chosen.length > 0 && (
+                            <button
+                              className="link"
+                              onClick={() => setChecked([])}
+                              disabled={busy}
+                            >
+                              선택 해제
+                            </button>
+                          )}
+                          <span className="grow" />
+                          <button
+                            disabled={busy || !waiting.length}
+                            onClick={() => action(approveSelected)}
+                          >
+                            <Check size={16} />
+                            일괄 초안 승인
+                            {waiting.length > 0 && ` (${waiting.length})`}
+                          </button>
+                          <button
+                            className="primary"
+                            disabled={
+                              busy ||
+                              active ||
+                              !!batch ||
+                              !ready ||
+                              !approved.length ||
+                              !!waiting.length
+                            }
+                            onClick={startBatch}
+                          >
+                            순차 IS 검증
+                            {approved.length > 0 && ` (${approved.length})`}
+                            <ArrowRight size={16} />
+                          </button>
+                        </div>
+                      </>
                     )}
                     {!!drafts.length && !visibleDrafts.length && (
-                      <p className="empty">검색 결과가 없습니다.</p>
+                      <p className="empty">
+                        {draftQuery
+                          ? "검색 결과가 없습니다."
+                          : "이 상태의 초안이 없습니다."}
+                      </p>
                     )}
-                    {visibleDrafts.map((d) => (
-                      <button
-                        className="draft"
-                        key={d.id}
-                        onClick={() => open(d.id)}
-                      >
-                        <div>
-                          <b>{d.spec.intent}</b>
-                          <small>
-                            {labels[d.spec.horizon_type]} ·{" "}
-                            {d.spec.rebalance_days}거래일
-                          </small>
-                          <code>{d.spec.expression}</code>
-                        </div>
-                        {badge(d.status)}
-                        <ChevronRight size={16} />
-                      </button>
+                    {visibleDrafts.map(({ d, state }) => (
+                      <div className="draft-row" key={d.id}>
+                        <input
+                          type="checkbox"
+                          aria-label={d.spec.intent + " 선택"}
+                          checked={checked.includes(d.id)}
+                          disabled={busy || !selectable.includes(d.id)}
+                          onChange={(e) =>
+                            setChecked(
+                              e.target.checked
+                                ? [...checked, d.id]
+                                : checked.filter((id) => id !== d.id),
+                            )
+                          }
+                        />
+                        <button className="draft" onClick={() => open(d.id)}>
+                          <div>
+                            <b>{d.spec.intent}</b>
+                            <small>
+                              {labels[d.spec.horizon_type]} ·{" "}
+                              {d.spec.rebalance_days}거래일
+                            </small>
+                            <code>{d.spec.expression}</code>
+                          </div>
+                          <span className={"tag " + state.tone}>
+                            {state.text}
+                          </span>
+                          <ChevronRight size={16} />
+                        </button>
+                      </div>
                     ))}
                     {!drafts.length && (
                       <div className="empty">
@@ -804,7 +1159,7 @@ function App() {
                                 ? ""
                                 : "primary"
                             }
-                            disabled={busy || active || !ready}
+                            disabled={busy || active || !!batch || !ready}
                             onClick={() => submit("IS")}
                           >
                             {active
@@ -825,6 +1180,7 @@ function App() {
                               disabled={
                                 busy ||
                                 active ||
+                                !!batch ||
                                 !ready ||
                                 last.used >= 3 ||
                                 test?.status === "PASS"
@@ -985,6 +1341,7 @@ function App() {
             {pending ? (
               <>
                 <p>IS·Test 통과 후보 · OOS 검증 전</p>
+                <p>IS 평가와 Test 제출, 내보내기 전에 공용 풀과 내 등록 대기 후보를 함께 비교합니다. 최대 상관 기준은 0.70 미만입니다.</p>
                 {poolRuns.length === 0 && (
                   <p className="empty">내보낼 실데이터 후보가 없습니다.</p>
                 )}
@@ -992,6 +1349,16 @@ function App() {
                   <details key={r.id}>
                     <summary>
                       {r.spec.intent} · {r.passed_at}
+                      {(() => {
+                        const check = pool.pending_checks?.[r.candidate];
+                        if (!check) return null;
+                        if (!check.count) return " · 다른 대기 후보 없음";
+                        const value = check.max_corr;
+                        const status = value != null && value >= 0.7
+                          ? "기준 초과"
+                          : check.incomplete ? "비교 미완료" : "기준 충족";
+                        return ` · 대기 후보 간 최대 상관 ${value?.toFixed(4) ?? "—"} (${status})`;
+                      })()}
                     </summary>
                     <pre>{r.spec.expression}</pre>
                     <p>{r.spec.explanation}</p>

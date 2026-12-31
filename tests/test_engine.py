@@ -231,3 +231,26 @@ def test_can_sell_stock_that_became_managed(strategy_payload):
     orders = run_backtest(spec, m, evaluate_expression("close", m, mask), mask, cfg).orders
     sold = orders[(orders.code == first.code) & (orders.side == "sell")]
     assert sold.filled_qty.tolist() == [first.filled_qty]
+
+
+def test_prepared_market_keeps_score_alignment_and_independent_paths(strategy_payload):
+    from backtest.engine import PreparedMarket, simulate_path
+
+    market = sample_market("IS")
+    market = market[market.date < "2015-05-01"].copy()
+    spec = parse_spec(strategy_payload)
+    cfg = BacktestConfig("IS", 100000000, 1.5, (0, 5), "mock", "hold", 42)
+    mask = eligible_mask(market, "all")
+    scores = evaluate_expression("rank(op_income)", market, mask)
+    expected = run_backtest(spec, market, scores, mask, cfg, offset=5)
+    shuffled = market.sample(frac=1, random_state=42)
+    prepared = PreparedMarket(shuffled, mask.loc[shuffled.index], "IS")
+    original = prepared.with_scores(scores.loc[shuffled.index])
+    alternate = scores.loc[shuffled.index].copy()
+    alternate["alpha_score"] *= -1
+    alternate.loc[alternate.date < "2015-02-01", "alpha_score"] = float("nan")
+    other = simulate_path(spec, prepared, prepared.with_scores(alternate), cfg)
+    assert other.daily.date.min() >= pd.Timestamp("2015-02-01")
+    actual = simulate_path(spec, prepared, original, cfg, offset=5)
+    for field in ("orders", "positions", "daily"):
+        pd.testing.assert_frame_equal(getattr(actual, field), getattr(expected, field), check_exact=True)

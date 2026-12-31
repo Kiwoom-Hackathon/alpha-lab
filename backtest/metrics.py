@@ -26,17 +26,18 @@ def aggregate(results, field="excess_ret"):
     )
 
 
-def random_controls(market, eligible, run, repeats, seed):
+def random_controls(market, eligible, run, repeats, seed, *, matrices=None):
     """Match actual entry dates, number of slots and replacements in a random cohort.
 
     Equal-weight daily basket returns, charging the reference path's daily friction.
     A comparison statistic, not simulated cash/order ledgers for these portfolios.
     """
     rng = np.random.default_rng(seed)
-    prices = market.pivot(index="date", columns="code", values="ret")
-    candidates = market.assign(ok=eligible).pivot(
-        index="date", columns="code", values="ok"
-    )
+    if matrices is None:
+        prices = market.pivot(index="date", columns="code", values="ret")
+        candidates = market.assign(ok=eligible).pivot(index="date", columns="code", values="ok")
+    else:
+        prices, candidates = matrices
     orders = run.orders.query("filled_qty > 0")
     events = {day: trades for day, trades in orders.groupby("trade_date")}
     picks = np.empty((repeats, 0), dtype=int)

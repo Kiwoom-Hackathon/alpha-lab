@@ -8,6 +8,8 @@ services:
       KRX_API_KEY: ${KRX_API_KEY:-}
       DART_API_KEY: ${DART_API_KEY:-}
       ALPHA_UI_PORT: ${ALPHA_UI_PORT:-5173}
+      ALPHA_WORKERS: ${ALPHA_WORKERS:-2}
+      ALPHA_WORKER_RSS_MB: ${ALPHA_WORKER_RSS_MB:-8192}
       ALPHA_AUTHOR: ${ALPHA_AUTHOR:-local}
     volumes:
       - ${ALPHA_STORAGE:-./storage}:/app/storage
