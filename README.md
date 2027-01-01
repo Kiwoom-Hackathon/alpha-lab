@@ -83,6 +83,17 @@ npm --prefix ui run dev
 
 전처리 코드가 바뀌면 그 버전에 맞는 배포본을 사용하거나 필요한 원본을 갖춘 뒤 다시 전처리한다. 이전 판정 기준의 IS 결과로는 실데이터 Test를 제출할 수 없다.
 
+### 사업보고서 글 변화량 만들기
+
+`text_change`, `revenue_growth`, `op_income_change`에는 `data/processed/reports.parquet`가 필요하다. 팀 배포본에 들어 있으므로 팀원은 직접 만들지 않는다. 새로 만들 때만 전처리를 마친 뒤 `.env`에 `DART_API_KEY`를 설정하고 실행한다.
+
+```sh
+.venv/bin/python -m data.reports collect
+.venv/bin/python -m data.reports build
+```
+
+원문 묶음과 목록은 `data/raw/reports/`에 저장한다. 보고서 약 1만 8천 건, 4.5GB이며 DART 하루 호출 한도에 가깝다. 한도에 걸리면 다음 날 같은 명령으로 이어받고, 손상된 파일이 온 기업은 건너뛴 뒤 다시 실행할 때 받는다. 코스닥 기업을 모두 받기 전에는 `build`가 파일을 만들지 않는다. 이 파일도 데이터 버전에 포함되므로 팀에서 동일하게 관리한다. 파일이 바뀌면 모든 전략의 IS를 다시 실행한다.
+
 ### 거래 상태 이력 가져오기
 
 전처리 이외에 시점별 거래 상태를 확인한 `data/processed/status.parquet`가 필요하다. 키는 `date`(거래일 timestamp), `code`(내부 문자열), 값은 `is_managed`, `halted`, `liquidating`(관리종목·거래정지·정리매매 여부, bool)이다. 날짜와 종목별로 한 행을 두고 미확인은 결측으로 유지한다. 원본에 없는 이력을 일괄 정상으로 추정하지 않는다. 불완전한 상태 자료, 가격 누락, 처리할 수 없는 권리 변화가 있으면 정식 통과를 보류한다.

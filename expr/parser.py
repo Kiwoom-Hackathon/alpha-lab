@@ -3,6 +3,7 @@ import ast
 import sys
 
 from data.prep import FIELDS
+from data.reports import REPORT_FIELDS
 
 OPERATORS = {
     **dict.fromkeys("add sub mul div gt lt".split(), ("number", "number")),
@@ -25,7 +26,7 @@ def _check(node, depth):
     if depth > 6:
         raise ExpressionError("수식 깊이 6 초과", node)
     if isinstance(node, ast.Name):
-        if node.id not in FIELDS:
+        if node.id not in FIELDS and node.id not in REPORT_FIELDS:
             raise ExpressionError(f"지원하지 않는 필드 {node.id}", node)
         return "number", True
     if isinstance(node, ast.Constant):
@@ -55,6 +56,11 @@ def _check(node, depth):
                 raise ExpressionError(f"{expected} 인자가 필요합니다", arg)
             has_field |= series
     return ("condition" if name in ("gt", "lt") else "number"), has_field
+
+
+def report_fields(text: str) -> set[str]:
+    """수식이 쓰는 사업보고서 필드. 이 값을 쓰는 전략만 별도 자료와 버전이 필요하다."""
+    return {n.id for n in ast.walk(parse_expression(text)) if isinstance(n, ast.Name)} & set(REPORT_FIELDS)
 
 
 def parse_expression(text: str) -> ast.Expression:

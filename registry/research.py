@@ -18,9 +18,9 @@ from backtest.engine import (
 )
 from backtest.metrics import aggregate, control_bounds, diagnostics, random_controls
 from contracts import BacktestConfig
-from data import prep
+from data import prep, reports
 from data.market import load_market
-from expr import parse_expression
+from expr import parse_expression, report_fields
 from expr.evaluator import ScoreGrid, adjacent_windows
 
 from .gates import CRITERIA, compare_pool, evaluate_is, evaluate_test, nw_t
@@ -48,9 +48,9 @@ def short_paths(frame, scores, period, offsets):
 
 
 def research_version():
-    """Fingerprint the status file separately from the mandatory prep cache check."""
+    """Fingerprint the added files separately from the mandatory prep cache check."""
     version = prep.data_version()
-    for name in ("status.parquet", "recoveries.parquet"):
+    for name in ("status.parquet", "recoveries.parquet", "reports.parquet"):
         history = prep.OUT_DIR / name
         if history.exists():
             with history.open("rb") as handle:
@@ -88,6 +88,8 @@ def read_market(period):
             date: dict(zip(rows.code, rows.recovery_return))
             for date, rows in payments.groupby("date")
         }
+    if reports.output_path().exists():
+        reports.attach(frame)
     if history.exists():
         status = pd.read_parquet(history, filters=[("date", "<=", pd.Timestamp(end))])
         book = status.set_index(["date", "code"]).reindex(
@@ -161,6 +163,9 @@ def evaluate(spec, period, pool, *, artifacts=None, on_progress=None, cache=None
     cfg = BacktestConfig(
         period, settings["initial_cash"], 1.5, offsets, "mock", "hold", settings["seed"]
     )
+    uses_reports = bool(report_fields(spec.expression))
+    if uses_reports and spec.universe != "kosdaq":
+        return dict(status="INCOMPLETE", criteria_version=CRITERIA, message=reports.KOSDAQ_ONLY)
     variants = list(adjacent_windows(spec.expression)) if period == "IS" else []
     count = len(offsets)
     # Count completed operations, not elapsed time. Test skips IS diagnostics.
@@ -188,6 +193,12 @@ def evaluate(spec, period, pool, *, artifacts=None, on_progress=None, cache=None
             status="INCOMPLETE",
             criteria_version=CRITERIA,
             message="코스피 관리종목 이력이 없습니다. data/processed/status.parquet을 확인하세요.",
+        )
+    if uses_reports and not set(reports.REPORT_FIELDS) <= set(frame):
+        return dict(
+            status="INCOMPLETE",
+            criteria_version=CRITERIA,
+            message="사업보고서 자료가 없습니다. data/processed/reports.parquet을 확인하세요.",
         )
     report(1, "종목 선별 및 점수 계산")
     prepared, grid = cache.prepare(frame, spec.universe, period)

@@ -32,6 +32,8 @@ ENGINE_FIELDS = [
 ]
 
 FIN_VALID_DAYS = 270
+UNIT_JUMP = 300  # 2014~2024년 실제 변화는 최대 53배, 단위 오류는 888배 이상이었다.
+MAX_ASSETS = 1e15  # 2024년까지 가장 큰 상장사의 자산은 약 750조 원이다.
 
 KRX_NUMERIC = {
     "TDD_OPNPRC": "raw_open", "TDD_HGPRC": "raw_high", "TDD_LWPRC": "raw_low",
@@ -177,7 +179,32 @@ def read_accounts() -> pd.DataFrame:
         rows += [{**r, "report": report} for r in common.load_json(path)["rows"]
                  if r["account_nm"].strip() in ACCOUNTS
                  and common.parse_day(r["rcept_no"][:8]) <= common.LAST_ALLOWED]
-    return pd.DataFrame(rows)
+    return drop_unit_errors(pd.DataFrame(rows))
+
+
+def drop_unit_errors(rows: pd.DataFrame) -> pd.DataFrame:
+    """원본의 금액 단위가 1,000배나 100만 배 틀린 보고서를 통째로 뺀다.
+
+    자산총계가 직전 정상 보고서의 300배 이상이거나 1/300 이하면 단위 오류로 본다. 0도 여기에 걸린다.
+    비교할 보고서가 없는 첫 보고서는 자산이 1,000조 원 이상일 때만 뺀다.
+    먼저 접수된 보고서와만 비교하므로 나중 공시가 앞선 판단을 바꾸지 않는다.
+    """
+    assets = rows[rows["account_nm"].str.strip().map(ACCOUNTS) == "assets"]
+    text = assets["thstrm_amount"].astype("string").str.replace(",", "").str.strip()
+    assets = assets.assign(amount=pd.to_numeric(text, errors="coerce").astype("float64"))
+    assets = assets.dropna(subset="amount").sort_values("rcept_no", kind="stable")
+    last, bad = {}, set()
+    for no, corp, fs, currency, amount in zip(
+        *(assets[c] for c in ("rcept_no", "corp_code", "fs_div", "currency", "amount"))
+    ):
+        before = last.get((corp, fs, currency))
+        jumped = before and not before / UNIT_JUMP < amount < before * UNIT_JUMP
+        if jumped or amount >= MAX_ASSETS:
+            bad.add((no, fs))
+        elif amount > 0:
+            last[corp, fs, currency] = amount
+    keep = [key not in bad for key in zip(rows["rcept_no"], rows["fs_div"])]
+    return rows[keep].reset_index(drop=True)
 
 
 def _latest_periods(df: pd.DataFrame, filed: str) -> pd.DataFrame:

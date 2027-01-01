@@ -13,6 +13,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from contracts import CHOICES, PERIODS, StrategySpec
 from data import common
 from data.prep import FIELDS
+from data.reports import REPORT_FIELDS
 from expr import ExpressionError, OPERATORS, parse_expression
 from translator.drafts import DraftStore
 
@@ -40,6 +41,8 @@ def create_app(db_path=Path("storage/research.db"), *, auto_prepare=True):
         units = {"shares": "주", "volume": "주", "ret": "소수"}
         return {
             name: {"type": "number", "unit": units.get(name, "원")} for name in FIELDS
+        } | {
+            name: {"type": "number", "unit": "비율", "universe": "kosdaq"} for name in REPORT_FIELDS
         }
 
     @mcp.tool()

@@ -242,6 +242,28 @@ def test_expires_after_270_days_and_skips_foreign_currency():
     assert daily(foreign, ["2019-04-01"])["assets"].isna().all()
 
 
+def test_unit_errors_drop_the_whole_report():
+    def balance(filed, assets, fs="CFS"):
+        return [account("Q1", filed, "2018.03.31 현재", name, amount, fs=fs)
+                for name, amount in (("자산총계", assets), ("자본총계", assets // 2))]
+
+    rows = pd.DataFrame(sum([
+        balance("20180330", 40), balance("20180515", 40_000_000), balance("20180814", 41),
+        balance("20181114", 41_000), balance("20190329", 0), balance("20190515", 2_000),
+        balance("20180515", 30, fs="OFS"),
+    ], []))
+    kept = prep.drop_unit_errors(rows)
+    # 오류 다음의 정상 보고서와 약 50배 늘어난 정상 보고서는 남는다. 별도 재무제표는 따로 판단한다.
+    assert kept[kept.fs_div == "CFS"].rcept_no.str[:8].unique().tolist() == ["20180330", "20180814", "20190515"]
+    assert len(kept) == 8
+    # 첫 보고서부터 틀려도 다음 정상 보고서를 버리지 않는다.
+    first = pd.DataFrame(balance("20180515", 20_000 * 10**12) + balance("20180814", 20 * 10**9))
+    assert prep.drop_unit_errors(first).rcept_no.str[:8].unique().tolist() == ["20180814"]
+    # 나중 공시는 앞선 판단을 바꾸지 않는다.
+    early = rows[rows.rcept_no < "20180600"]
+    assert prep.drop_unit_errors(early).rcept_no.tolist() == kept[kept.rcept_no < "20180600"].rcept_no.tolist()
+
+
 def test_load_rejects_dates_after_cutoff():
     with pytest.raises(ValueError):
         prep.load("2024-01-01", "2025-01-02")
@@ -250,7 +272,7 @@ def test_load_rejects_dates_after_cutoff():
 def test_account_file_and_filing_cutoff(tmp_path, monkeypatch):
     monkeypatch.setattr(prep.common, "RAW_DIR", tmp_path)
     root = tmp_path / "dart/accounts"
-    rows = [{"rcept_no": d+"000001", "account_nm": "자산총계"} for d in ("20241231", "20250101")]
+    rows = [account("FY", d, "2024.12.31 현재", "자산총계", 40) for d in ("20241231", "20250101")]
     prep.common.save_json(root / "2024_11011.json.gz", {"rows": rows})
     (root / "2025_11011.json.gz").write_bytes(b"must not read")
     assert prep.read_accounts().rcept_no.tolist() == ["20241231000001"]

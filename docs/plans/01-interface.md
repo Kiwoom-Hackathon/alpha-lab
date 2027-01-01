@@ -66,6 +66,7 @@ MCP의 저장 요청은 위 전략안과 별도로 요청 ID와 선택적 부모
 
 - `date`는 시간 없는 거래일, `code`는 앞자리 0과 분리 접미사를 보존하는 문자열이다. 두 열은 필수이며 결측·중복을 거절한다. 날짜, 코드 순으로 정렬하고 인덱스를 재설정한다.
 - `prep.FIELDS`의 15개만 수식에 공개한다. 가격 `open/high/low/close/ret`, 거래 `volume/value/mcap/shares`, 재무 `assets/debt/equity/revenue/op_income/net_income`이다. 가격은 수정 가격, 금액은 원, 수익률은 소수다.
+- `data.reports.REPORT_FIELDS`의 `text_change/revenue_growth/op_income_change`도 수식에 공개한다. 코스닥 대상 전략에서만 쓰며 `data/processed/reports.parquet`가 필요하다.
 - `prep.ENGINE_FIELDS`는 주문과 품질 점검에만 쓴다. `raw_open`은 체결용, `isu_cd`는 원본 식별용이다. `code`가 바뀐 전후를 하나의 이동 창에 넣지 않는다.
 - `prep.load`가 자동으로 붙이는 `date, code`는 요청 열에서 뺀다. 누락 열과 결측 셀을 구별한다. 누락 열은 오류이며 결측 셀은 0으로 채우지 않는다.
 - `data/processed/meta.json`의 version을 실행 시점에 기록한다. 전처리 후 원본이 바뀌면 저장된 버전과 재계산한 버전을 구별한다. 기존 버전은 경로와 크기 등을 사용하므로 전체 내용의 동일성을 보장하지 않는다.
