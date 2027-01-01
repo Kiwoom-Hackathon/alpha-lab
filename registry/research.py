@@ -18,9 +18,9 @@ from backtest.engine import (
 )
 from backtest.metrics import aggregate, control_bounds, diagnostics, random_controls
 from contracts import BacktestConfig
-from data import prep
+from data import prep, reports
 from data.market import load_market
-from expr import parse_expression
+from expr import parse_expression, report_fields
 from expr.evaluator import ScoreGrid, adjacent_windows
 
 from .gates import CRITERIA, compare_pool, evaluate_is, evaluate_test, nw_t
@@ -59,6 +59,11 @@ def research_version():
                 :12
             ]
     return version
+
+
+def reports_version(expression):
+    """사업보고서 필드를 쓰는 수식에만 그 자료의 버전을 붙인다. 나머지 전략의 버전은 그대로다."""
+    return reports.version() if report_fields(expression) else None
 
 
 def read_market(period):
@@ -161,6 +166,14 @@ def evaluate(spec, period, pool, *, artifacts=None, on_progress=None, cache=None
     cfg = BacktestConfig(
         period, settings["initial_cash"], 1.5, offsets, "mock", "hold", settings["seed"]
     )
+    uses_reports = bool(report_fields(spec.expression))
+    if uses_reports and spec.universe != "kosdaq":
+        return dict(
+            status="INCOMPLETE",
+            criteria_version=CRITERIA,
+            message="사업보고서 필드는 코스닥 기업 자료만 있습니다. 대상을 코스닥으로 정하세요.",
+        )
+    reports_hash = reports_version(spec.expression)
     variants = list(adjacent_windows(spec.expression)) if period == "IS" else []
     count = len(offsets)
     # Count completed operations, not elapsed time. Test skips IS diagnostics.
@@ -189,6 +202,10 @@ def evaluate(spec, period, pool, *, artifacts=None, on_progress=None, cache=None
             criteria_version=CRITERIA,
             message="코스피 관리종목 이력이 없습니다. data/processed/status.parquet을 확인하세요.",
         )
+    if uses_reports:
+        reports.attach(frame)
+        if reports_version(spec.expression) != reports_hash:
+            raise ValueError("사업보고서 자료가 변경되었습니다. 다시 실행하세요.")
     report(1, "종목 선별 및 점수 계산")
     prepared, grid = cache.prepare(frame, spec.universe, period)
     flags = prepared.eligible
@@ -250,6 +267,8 @@ def evaluate(spec, period, pool, *, artifacts=None, on_progress=None, cache=None
         metrics=summary,
         offsets=[r.summary for r in runs],
     )
+    if uses_reports:
+        result["reports_version"] = reports_hash
     if period == "Test":
         return {**result, **evaluate_test(summary)}
     excess = aggregate(runs)
