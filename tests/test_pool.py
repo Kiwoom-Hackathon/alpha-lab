@@ -163,6 +163,37 @@ def test_corrupt_snapshot_cannot_exempt_first_candidate(tmp_path, monkeypatch):
         pool.current(strict=True)
 
 
+def test_candidates_from_older_data_do_not_hold_new_results(
+    tmp_path, strategy_payload, passing_metrics, monkeypatch
+):
+    from registry import pool
+    from registry.service import Research
+    from translator.drafts import DraftStore
+
+    store = DraftStore(tmp_path / "local.db", "alice")
+    store.initialize()
+    service = Research(store)
+    service.initialize()
+    dates = pd.bdate_range("2017-01-01", periods=260).strftime("%Y-%m-%d")
+    drafts = {}
+    for version, name in (("old", "rank(close)"), ("new", "rank(volume)")):
+        result = dict(status="PASS", metrics=passing_metrics, data_version=version,
+                      excess=dict(zip(dates, np.arange(260) / 10000)))
+        draft = drafts[version] = store.save(name, {**strategy_payload, "expression": name}, None)["draft_id"]
+        service.approve(draft, 1)
+        source = service.reserve(draft, "IS", name + "-is")
+        service.finish(source, result)
+        service.finish(service.reserve(draft, "Test", name + "-test", source), result)
+    monkeypatch.setattr(pool, "research_version", lambda: "new")
+    empty = {"series": {}, "items": [], "commit": "a" * 40}
+    compared = pool.comparison_pool(service, empty, "another")
+    assert [item["data_version"] for item in compared["items"]] == ["new"] and len(compared["series"]) == 1
+    assert pool.comparison_pool(service, empty, drafts["new"])["items"] == []
+    offline = pool.comparison_pool(service, {**empty, "series": None}, "another")
+    assert len(offline["pending_series"]) == 1
+    assert [check["count"] for check in pool.pending_checks(service, empty).values()] == [0]
+
+
 def test_approved_session_intersection(tmp_path, monkeypatch):
     import json
     from registry import pool
