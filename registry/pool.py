@@ -280,8 +280,10 @@ def pending_peers(service, pool, *, exclude_draft=None):
             (service.author,),
         ).fetchall()
     peers = {}
+    current_version = research_version() if rows else None
     for key, draft, spec, version, raw in rows:
-        if key in registered or draft == exclude_draft:
+        # A candidate from older data cannot be registered, so it must not hold new results.
+        if key in registered or draft == exclude_draft or version != current_version:
             continue
         series = pd.Series(json.loads(raw or "{}"), dtype=float)
         series.index = pd.to_datetime(series.index)
