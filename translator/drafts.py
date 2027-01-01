@@ -6,8 +6,9 @@ from pathlib import Path
 import sqlite3
 from uuid import uuid4
 
-from contracts import parse_spec
-from expr import normalize_expression
+from contracts import ContractError, parse_spec
+from data.reports import KOSDAQ_ONLY
+from expr import normalize_expression, report_fields
 
 
 class DraftStore:
@@ -27,6 +28,8 @@ class DraftStore:
     def save(self, request_id, spec, parent_id):
         parsed = parse_spec(spec)
         canonical = normalize_expression(parsed.expression)
+        if report_fields(parsed.expression) and parsed.universe != "kosdaq":
+            raise ContractError("universe", KOSDAQ_ONLY)
         if not request_id.strip():
             raise ValueError("request_id가 필요합니다")
         raw = json.dumps(spec, ensure_ascii=False, sort_keys=True)

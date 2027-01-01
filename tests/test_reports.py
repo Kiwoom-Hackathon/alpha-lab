@@ -1,6 +1,6 @@
 import io
-import json
 import math
+import time
 import zipfile
 
 import numpy as np
@@ -10,8 +10,9 @@ import pytest
 from contracts import parse_spec
 from data import common, dart, prep, reports
 from expr import evaluate_expression, report_fields
-from registry import pool, research
+from registry import research
 from tests.sample import sample_market
+from translator.drafts import DraftStore
 
 def report(no, period, text, corrected=False):
     return dict(rcept_no=no, filed=no[:8], period=period, corrected=corrected, text=text)
@@ -62,40 +63,77 @@ class Reply:
         return self.content
 
 
-def test_fetch_business_reads_zip_and_reports_errors(monkeypatch):
-    body = "<SECTION-1><TITLE>II. 사업의 내용</TITLE>{}</SECTION-1>"
+BODY = "<SECTION-1><TITLE>II. 사업의 내용</TITLE>{}</SECTION-1>"
+
+
+def test_originals_are_kept_and_errors_are_told_apart(tmp_path, monkeypatch):
+    monkeypatch.setattr(common, "RAW_DIR", tmp_path)
+    good = archive(**{"1_00760": BODY.format("첨부"), "1": BODY.format("본문")})
     replies = iter([
-        archive(**{"1_00760": body.format("첨부"), "1": body.format("본문")}),
+        good,
         b"<result><status>014</status><message>none</message></result>",
         b"<result><status>020</status><message>limit</message></result>",
+        b"PK broken",
+        good[:40] + bytes(20) + good[60:],
     ])
     monkeypatch.setattr(dart, "call", lambda *a, **k: Reply(next(replies)))
-    assert reports.fetch_business("1") == "본문"
-    assert reports.fetch_business("1") is None
-    with pytest.raises(common.ApiError, match="020"):
-        reports.fetch_business("1")
+    assert reports.fetch_original("1") and reports.fetch_original("1")  # 두 번째는 다시 받지 않는다
+    assert reports.read_business(reports._archive("1")) == "본문"
+    assert not reports.fetch_original("2")
+    with pytest.raises(reports.ServiceError, match="020"):
+        reports.fetch_original("3")
+    for no in ("4", "5"):
+        with pytest.raises(common.ApiError, match="손상") as error:
+            reports.fetch_original(no)
+        assert not isinstance(error.value, reports.ServiceError)
+    assert [p.name for p in (tmp_path / "reports/zip").iterdir()] == ["1.zip"]
 
 
-def test_collection_resumes_after_quota_error(tmp_path, monkeypatch):
+def test_editor_notes_are_not_text():
+    note = "<INSERTION><COMMENT>◆click◆『수주상황』 삽입</COMMENT><LIBRARYLIST>11011#*_수주상황.dsl</LIBRARYLIST></INSERTION>"
+    assert reports.extract_business(BODY.format(note + "<P>본문</P>")) == "본문"
+    assert reports.extract_business(BODY.format(note)) is None
+
+
+def collecting(tmp_path, monkeypatch, corps, fetch):
     monkeypatch.setattr(common, "RAW_DIR", tmp_path)
-    listed = [dict(rcept_no=f"2020033000000{i}", filed="20200330", period=f"201{i}-12", corrected=False)
-              for i in (7, 8, 9)]
-    monkeypatch.setattr(reports, "fetch_list", lambda corp: listed)
-    asked, limit = [], [1]
+    monkeypatch.setattr(reports, "kosdaq_codes", lambda: pd.DataFrame({"corp": corps}))
+    monkeypatch.setattr(reports, "fetch_list", lambda corp: [
+        dict(rcept_no=corp, filed="20200330", period="2019-12", corrected=False)])
+    monkeypatch.setattr(reports, "fetch_original", fetch)
+
+
+def test_collection_skips_a_damaged_file_and_resumes(tmp_path, monkeypatch):
+    asked, broken = [], {"B"}
 
     def fetch(no):
-        if len(asked) >= limit[0]:
-            raise common.ApiError("DART document.xml: 020")
         asked.append(no)
-        return "글"
+        if no in broken:
+            raise common.ApiError("손상된 압축 파일")
+        return True
 
-    monkeypatch.setattr(reports, "fetch_business", fetch)
+    collecting(tmp_path, monkeypatch, ["A", "B", "C"], fetch)
+    first = reports.collect(workers=1)
+    assert first["corps"] == 2 and list(first["failed"]) == ["B"]
+    with pytest.raises(ValueError, match="1개"):
+        reports.build(workers=1)
+    asked.clear(), broken.clear()
+    assert reports.collect(workers=1)["corps"] == 3 and asked == ["B"]
+
+
+@pytest.mark.parametrize("error", [reports.ServiceError("020"), common.ApiError("연결 오류")])
+def test_collection_stops_when_every_company_would_fail(tmp_path, monkeypatch, error):
+    asked = []
+
+    def fetch(no):
+        asked.append(no)
+        time.sleep(0.005)
+        raise error
+
+    collecting(tmp_path, monkeypatch, [f"{i:03}" for i in range(200)], fetch)
     with pytest.raises(common.ApiError):
-        reports.fetch_corp("A")
-    limit[0] = 9
-    assert [r["text"] for r in reports.fetch_corp("A")] == ["글"] * 3
-    reports.fetch_corp("A")
-    assert len(asked) == len(set(asked)) == 3
+        reports.collect(workers=1)
+    assert len(asked) < 200
 
 
 def test_text_change():
@@ -183,15 +221,22 @@ def test_build_requires_every_company(tmp_path, monkeypatch):
         {"code": ["000001", "000002"], "isu_cd": ["000001", "000002"], "corp": ["A", "B"]}))
     monkeypatch.setattr(prep, "read_accounts", lambda: pd.DataFrame(
         [account("매출액", "1,200", "1,000"), account("자산총계", "500", "400")]))
-    rows = [report("20190329000001", "2018-12", "가 나"), report("20200330000001", "2019-12", "가 다")]
-    common.save_json(tmp_path / "raw/reports/A.json.gz", {"done": True, "reports": rows})
+    folder = tmp_path / "raw/reports"
+    listed = [report("20190329000001", "2018-12", None), report("20200330000001", "2019-12", None)]
+    common.save_json(folder / "A.json.gz", {"reports": [{**r, "original": True} for r in listed]})
+    (folder / "zip").mkdir()
+    for r, text in zip(listed, ("가 나", "가 다")):
+        (folder / "zip" / f"{r['rcept_no']}.zip").write_bytes(archive(**{r["rcept_no"]: BODY.format(text)}))
     with pytest.raises(ValueError, match="1개"):
         reports.build()
-    assert reports.version() is None
-    common.save_json(tmp_path / "raw/reports/B.json.gz", {"done": True, "reports": []})
-    table = reports.build()
-    assert set(table.code) == {"000001"} and table.text_change.iloc[-1] == pytest.approx(0.5)
-    assert table.revenue_growth.iloc[-1] == pytest.approx(0.2) and reports.version()
+    assert not reports.output_path().exists()
+    common.save_json(folder / "B.json.gz", {"reports": [{**report("20200330000002", "2019-12", None), "original": False}]})
+    table = reports.build(workers=1)
+    known = table[table.code == "000001"]
+    assert known.text_change.iloc[-1] == pytest.approx(0.5) and known.revenue_growth.iloc[-1] == pytest.approx(0.2)
+    assert table[table.code == "000002"].text_change.isna().all()
+    # 병렬로 계산해도 같다.
+    pd.testing.assert_frame_equal(reports.build(workers=2), table)
 
 
 def test_report_fields_work_in_expressions():
@@ -203,38 +248,51 @@ def test_report_fields_work_in_expressions():
     assert score[0] == pytest.approx(0.2) and np.isnan(score[1])
 
 
-def test_only_report_strategies_need_the_file_and_its_version(tmp_path, strategy_payload, monkeypatch):
+def test_report_strategies_need_the_file_and_kosdaq(strategy_payload, monkeypatch):
     def market(period):
         frame = sample_market(period)
         frame["market"] = "KOSDAQ"
         return frame
 
     monkeypatch.setattr(research, "read_market", market)
-    monkeypatch.setattr(prep, "OUT_DIR", tmp_path)
     empty = {"items": [], "series": {}, "commit": "sample"}
-    old = parse_spec({**strategy_payload, "expression": "rank(op_income)", "universe": "kosdaq"})
     new = parse_spec({**strategy_payload, "expression": "neg(text_change)", "universe": "kosdaq"})
-    with pytest.raises(ValueError, match="사업보고서 자료가 없습니다"):
-        research.evaluate(new, "IS", empty)
+    missing = research.evaluate(new, "IS", empty)
+    assert missing["status"] == "INCOMPLETE" and "reports.parquet" in missing["message"]
     wrong = parse_spec({**strategy_payload, "expression": "neg(text_change)"})
-    assert research.evaluate(wrong, "IS", empty)["status"] == "INCOMPLETE"
+    assert research.evaluate(wrong, "IS", empty)["message"] == reports.KOSDAQ_ONLY
 
-    rows = [(f"S{i:03}", f"{year}-03-30", f"{year + 1}-05-30", 0.9 - i / 50, 0.1, 0.0)
-            for year in range(2014, 2022) for i in range(36)]
-    save_events(tmp_path, monkeypatch, rows)
-    before = research.evaluate(old, "IS", empty)
+    def with_reports(period):
+        frame = market(period)
+        frame["text_change"] = frame.code.rank(method="dense") / 100
+        return frame.assign(revenue_growth=0.1, op_income_change=0.0)
+
+    monkeypatch.setattr(research, "read_market", with_reports)
     result = research.evaluate(new, "IS", empty)
-    assert "reports_version" not in before and result["reports_version"] == reports.version()
-    assert result["data_version"] == before["data_version"]  # 공용 풀에서 함께 비교할 수 있다
-    json.dumps(result)
+    assert result["metrics"] and result["excess"]
 
-    monkeypatch.setattr(pool, "research_version", lambda: "synthetic-1")
-    good = lambda r: {**r, "status": "PASS"}
-    save_events(tmp_path, monkeypatch, rows[:-1])
-    with pytest.raises(ValueError, match="다시 판정"):
-        pool.recheck(good(result), empty, new)
-    if before["status"] == "PASS":
-        pool.recheck(before, empty, old)
-    else:
-        with pytest.raises(ValueError, match="재검증"):
-            pool.recheck(good(before), empty, old)
+
+def test_drafts_reject_other_universes(tmp_path, strategy_payload):
+    drafts = DraftStore(tmp_path / "test.db", "alice")
+    drafts.initialize()
+    spec = {**strategy_payload, "expression": "neg(text_change)", "universe": "all"}
+    with pytest.raises(ValueError, match="코스닥"):
+        drafts.save("one", spec, None)
+    assert drafts.save("one", {**spec, "universe": "kosdaq"}, None)["status"] == "pending"
+
+
+def test_reports_are_part_of_the_single_data_version(tmp_path, monkeypatch):
+    rows = [("000001", "2020-03-30", "2021-04-24", 0.3, 0.1, 0.0)]
+    monkeypatch.setattr(common, "RAW_DIR", tmp_path / "raw")
+    monkeypatch.setattr(prep, "OUT_DIR", tmp_path)
+    without = research.research_version()
+    save_events(tmp_path, monkeypatch, rows)
+    first, key = research.research_version(), research._market_key()
+    frame = pd.DataFrame({"date": pd.to_datetime(["2020-03-30", "2020-03-31"]), "code": "000001"})
+    frame.attrs["data_version"] = prep.data_version()
+    monkeypatch.setattr(research, "load_market", lambda *a, **k: frame.copy())
+    got = research.read_market("IS")
+    assert got.attrs["data_version"] == first != without
+    np.testing.assert_array_equal(got.text_change, [np.nan, 0.3])
+    save_events(tmp_path, monkeypatch, [(*rows[0][:3], 0.4, 0.1, 0.0)])
+    assert research.research_version() != first and research._market_key() != key

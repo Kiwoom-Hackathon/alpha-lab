@@ -85,15 +85,14 @@ npm --prefix ui run dev
 
 ### 사업보고서 글 변화량 만들기
 
-`text_change`, `revenue_growth`, `op_income_change`를 쓰는 전략에만 `data/processed/reports.parquet`가 필요하다. 다른 전략의 데이터 버전과 결과에는 영향을 주지 않는다. 전처리를 마친 뒤 `.env`에 `DART_API_KEY`를 설정하고 실행한다.
+`text_change`, `revenue_growth`, `op_income_change`에는 `data/processed/reports.parquet`가 필요하다. 팀 배포본에 들어 있으므로 팀원은 직접 만들지 않는다. 새로 만들 때만 전처리를 마친 뒤 `.env`에 `DART_API_KEY`를 설정하고 실행한다.
 
 ```sh
-.venv/bin/python -m data.reports collect --limit 30
 .venv/bin/python -m data.reports collect
 .venv/bin/python -m data.reports build
 ```
 
-첫 명령은 30개사만 받아 본문이 제대로 추출되는지 점검한다. 원문은 `data/raw/reports/`에 기업별로 저장하며, 호출 한도에 걸리면 다음 날 같은 명령으로 이어받는다. 코스닥 기업을 모두 받기 전에는 `build`가 파일을 만들지 않는다. 팀은 같은 `reports.parquet`를 사용하고 파일이 바뀌면 이 필드를 쓰는 전략의 IS를 다시 실행한다.
+원문 묶음과 목록은 `data/raw/reports/`에 저장한다. 보고서 약 1만 8천 건, 4.5GB이며 DART 하루 호출 한도에 가깝다. 한도에 걸리면 다음 날 같은 명령으로 이어받고, 손상된 파일이 온 기업은 건너뛴 뒤 다시 실행할 때 받는다. 코스닥 기업을 모두 받기 전에는 `build`가 파일을 만들지 않는다. 이 파일도 데이터 버전에 포함되므로 팀에서 동일하게 관리한다. 파일이 바뀌면 모든 전략의 IS를 다시 실행한다.
 
 ### 거래 상태 이력 가져오기
 

@@ -48,9 +48,9 @@ def short_paths(frame, scores, period, offsets):
 
 
 def research_version():
-    """Fingerprint the status file separately from the mandatory prep cache check."""
+    """Fingerprint the added files separately from the mandatory prep cache check."""
     version = prep.data_version()
-    for name in ("status.parquet", "recoveries.parquet"):
+    for name in ("status.parquet", "recoveries.parquet", "reports.parquet"):
         history = prep.OUT_DIR / name
         if history.exists():
             with history.open("rb") as handle:
@@ -59,11 +59,6 @@ def research_version():
                 :12
             ]
     return version
-
-
-def reports_version(expression):
-    """사업보고서 필드를 쓰는 수식에만 그 자료의 버전을 붙인다. 나머지 전략의 버전은 그대로다."""
-    return reports.version() if report_fields(expression) else None
 
 
 def read_market(period):
@@ -93,6 +88,8 @@ def read_market(period):
             date: dict(zip(rows.code, rows.recovery_return))
             for date, rows in payments.groupby("date")
         }
+    if reports.output_path().exists():
+        reports.attach(frame)
     if history.exists():
         status = pd.read_parquet(history, filters=[("date", "<=", pd.Timestamp(end))])
         book = status.set_index(["date", "code"]).reindex(
@@ -168,12 +165,7 @@ def evaluate(spec, period, pool, *, artifacts=None, on_progress=None, cache=None
     )
     uses_reports = bool(report_fields(spec.expression))
     if uses_reports and spec.universe != "kosdaq":
-        return dict(
-            status="INCOMPLETE",
-            criteria_version=CRITERIA,
-            message="사업보고서 필드는 코스닥 기업 자료만 있습니다. 대상을 코스닥으로 정하세요.",
-        )
-    reports_hash = reports_version(spec.expression)
+        return dict(status="INCOMPLETE", criteria_version=CRITERIA, message=reports.KOSDAQ_ONLY)
     variants = list(adjacent_windows(spec.expression)) if period == "IS" else []
     count = len(offsets)
     # Count completed operations, not elapsed time. Test skips IS diagnostics.
@@ -202,10 +194,12 @@ def evaluate(spec, period, pool, *, artifacts=None, on_progress=None, cache=None
             criteria_version=CRITERIA,
             message="코스피 관리종목 이력이 없습니다. data/processed/status.parquet을 확인하세요.",
         )
-    if uses_reports:
-        reports.attach(frame)
-        if reports_version(spec.expression) != reports_hash:
-            raise ValueError("사업보고서 자료가 변경되었습니다. 다시 실행하세요.")
+    if uses_reports and not set(reports.REPORT_FIELDS) <= set(frame):
+        return dict(
+            status="INCOMPLETE",
+            criteria_version=CRITERIA,
+            message="사업보고서 자료가 없습니다. data/processed/reports.parquet을 확인하세요.",
+        )
     report(1, "종목 선별 및 점수 계산")
     prepared, grid = cache.prepare(frame, spec.universe, period)
     flags = prepared.eligible
@@ -267,8 +261,6 @@ def evaluate(spec, period, pool, *, artifacts=None, on_progress=None, cache=None
         metrics=summary,
         offsets=[r.summary for r in runs],
     )
-    if uses_reports:
-        result["reports_version"] = reports_hash
     if period == "Test":
         return {**result, **evaluate_test(summary)}
     excess = aggregate(runs)

@@ -20,7 +20,7 @@ from contracts import parse_spec
 from expr import normalize_expression
 from backtest.engine import ENGINE
 from .gates import CRITERIA, compare_pool, evaluate_is
-from .research import load_policy, reports_version, research_version
+from .research import load_policy, research_version
 
 BASE = Path(__file__).resolve().parents[1]
 CACHE = BASE / "storage/pool"
@@ -321,7 +321,6 @@ def recheck(result, pool, spec):
         result["status"] != "PASS"
         or result["policy"] != load_policy()
         or result["data_version"] != research_version()
-        or result.get("reports_version") != reports_version(spec.expression)
         or result["criteria_version"] != CRITERIA
         or result["engine_version"] != ENGINE,
         "다시 판정해야 하는 IS 결과입니다",
@@ -355,8 +354,7 @@ def export_candidate(service, key, pool):
         any(
             original[k] != sealed[k]
             for k in ["data_version", "criteria_version", "engine_version", "policy"]
-        )
-        or original.get("reports_version") != sealed.get("reports_version"),
+        ),
         "IS와 Test의 설정이 다릅니다",
     )
     series = recheck(original, comparison_pool(service, pool, row["draft_id"]), spec)
